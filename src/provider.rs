@@ -317,6 +317,7 @@ pub struct Reply {
     extra_content: Value,
     reasoning_details: Vec<Value>,
     finish_reason: Option<String>,
+    refusal: String,
 }
 
 impl Reply {
@@ -349,6 +350,9 @@ impl Reply {
             self.finish_reason = Some(reason.to_owned());
         }
         let data = choice.get("delta").unwrap_or(&choice["message"]);
+        if let Some(reason) = data["refusal"].as_str() {
+            self.refusal.push_str(reason);
+        }
         if !data["extra_content"].is_null() {
             self.extra_content = data["extra_content"].clone();
         }
@@ -394,6 +398,12 @@ impl Reply {
     }
 
     fn validate(&self) -> Result<()> {
+        if !self.refusal.trim().is_empty() {
+            bail!(
+                "Model refused: {}",
+                self.refusal.chars().take(400).collect::<String>()
+            );
+        }
         ensure!(
             self.finish_reason.as_deref() != Some("tool_calls") || !self.calls.is_empty(),
             "Missing tool calls in provider response"

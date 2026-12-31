@@ -352,3 +352,29 @@ fn accepts_mixed_case_json_content_type_with_parameters() {
     assert_eq!(ok(output), "hello\n");
     server.join().unwrap();
 }
+
+#[test]
+fn reports_refusals_separately_from_empty_answers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![
+        json_response(
+            json!({"choices":[{"message":{"content":null,"refusal":"Cannot do that."},"finish_reason":"stop"}]}),
+        ),
+        stream(concat!(
+            "data: {\"choices\":[{\"delta\":{\"refusal\":\"Cannot \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"refusal\":\"do that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )),
+    ]);
+    for _ in 0..2 {
+        let out = cat(tmp.path())
+            .env("CAT_BASE_URL", &base)
+            .args(["run", "test"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Model refused: Cannot do that."));
+        assert!(!tmp.path().join("data/sessions").exists());
+    }
+    server.join().unwrap();
+}

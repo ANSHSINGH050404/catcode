@@ -504,7 +504,9 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let list_height = inner.height.saturating_sub(search_rows + u16::from(failed)) as usize;
     let avail = inner.width as usize;
     if modal {
-        let line = if picker.query.is_empty() {
+        let line = if picker.invalid_query {
+            Line::from(" Enter one valid model ID").fg(theme.danger)
+        } else if picker.query.is_empty() {
             Line::from(" Search: type to filter models").fg(theme.muted)
         } else {
             Line::from(vec![

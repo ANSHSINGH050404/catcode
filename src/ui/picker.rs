@@ -68,6 +68,7 @@ pub(super) struct Picker {
     pub selected: usize,
     pub items: Vec<Item>,
     pub query: String,
+    pub invalid_query: bool,
     models: Vec<Model>,
     pub request: Option<BoxFuture<'static, Result<Vec<Model>>>>,
     pub failed: bool,
@@ -89,6 +90,7 @@ impl Picker {
             selected: 0,
             items: Vec::new(),
             query: String::new(),
+            invalid_query: false,
             models: Vec::new(),
             request: None,
             failed: false,
@@ -297,15 +299,16 @@ impl App {
             .as_ref()
             .is_some_and(|picker| picker.menu == Menu::Models)
         {
-            let cleaned: String = text
-                .chars()
-                .filter(|ch| !ch.is_control() && !ch.is_whitespace())
-                .collect();
-            if !cleaned.is_empty() {
-                if let Some(picker) = &mut self.picker {
-                    picker.query.push_str(&cleaned);
+            let cleaned = text.trim();
+            if !cleaned.is_empty()
+                && let Some(picker) = &mut self.picker
+            {
+                picker.invalid_query =
+                    cleaned.contains(char::is_whitespace) || cleaned.contains(char::is_control);
+                if !picker.invalid_query {
+                    picker.query.push_str(cleaned);
+                    self.refilter_models();
                 }
-                self.refilter_models();
             }
         } else {
             self.editor.insert(text);
@@ -522,17 +525,22 @@ impl App {
                 KeyCode::Esc => close = true,
                 KeyCode::Char('c') if ctrl => close = true,
                 KeyCode::Char('u') if ctrl => {
+                    picker.invalid_query = false;
                     if !picker.query.is_empty() {
                         picker.query.clear();
                         changed = true;
                     }
                 }
+                KeyCode::Backspace if picker.invalid_query => picker.invalid_query = false,
                 KeyCode::Backspace => {
                     if picker.query.pop().is_some() {
                         changed = true;
                     }
                 }
                 KeyCode::Enter | KeyCode::Tab if key.modifiers.is_empty() && press => {
+                    if picker.invalid_query {
+                        return;
+                    }
                     if let Some(item) = picker.items.get(picker.selected) {
                         let model = item.label.clone();
                         self.agent.provider.model = model;
@@ -542,6 +550,7 @@ impl App {
                     return;
                 }
                 KeyCode::Char(c) if !ctrl && !alt && !c.is_control() && !c.is_whitespace() => {
+                    picker.invalid_query = false;
                     picker.query.push(c);
                     changed = true;
                 }

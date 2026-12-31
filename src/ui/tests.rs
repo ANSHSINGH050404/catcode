@@ -705,3 +705,17 @@ fn a_single_long_wrapped_review_line_can_reach_its_tail() -> Result<()> {
     assert!(draw(&mut app, 32, 12)?.0.contains("LAST"));
     Ok(())
 }
+
+#[test]
+fn model_paste_rejects_multiple_ids_and_accepts_trimmed_input() -> Result<()> {
+    let mut app = app()?;
+    app.open_model_picker();
+    app.paste("first-id second-id");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "test-model");
+    assert!(draw(&mut app, 80, 24)?.0.contains("one valid model ID"));
+    app.paste("  first-id\r\n");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "first-id");
+    Ok(())
+}

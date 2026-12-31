@@ -63,6 +63,10 @@ impl Service {
         }
     }
 
+    pub fn default_model(self) -> String {
+        self.presets().first().unwrap_or(&"gpt-4o-mini").to_string()
+    }
+
     fn key(self, get: &impl Fn(&str) -> Option<String>) -> Option<String> {
         match self {
             Self::Gemini => get("GEMINI_API_KEY").or_else(|| get("GOOGLE_API_KEY")),
@@ -148,13 +152,9 @@ impl Config {
         // A provider selection binds credentials and an API root together. In
         // particular, custom roots never receive another service's key.
         let base = base_url(service, &get)?;
-        let model = model.or_else(|| get("CAT_MODEL")).unwrap_or_else(|| {
-            service
-                .presets()
-                .first()
-                .unwrap_or(&"gpt-4o-mini")
-                .to_string()
-        });
+        let model = model
+            .or_else(|| get("CAT_MODEL"))
+            .unwrap_or_else(|| service.default_model());
         if !valid_model(&model) {
             bail!("Enter a model ID without spaces");
         }
@@ -237,6 +237,20 @@ mod tests {
         ])?;
         assert_eq!(isolated.key, None);
         assert!(load(&[("CAT_PROVIDER", "custom")]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn switching_to_custom_uses_its_own_default() -> Result<()> {
+        let get = |name: &str| match name {
+            "CAT_BASE_URL" => Some("http://localhost:11434/v1".to_owned()),
+            "CAT_MODEL" => Some("startup-only".to_owned()),
+            _ => None,
+        };
+        let custom = Service::Custom;
+        assert_eq!(Config::load(Some(custom), None, get)?.model, "startup-only");
+        let switched = Config::load(Some(custom), Some(custom.default_model()), get)?;
+        assert_eq!(switched.model, "gpt-4o-mini");
         Ok(())
     }
 

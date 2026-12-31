@@ -432,8 +432,7 @@ impl App {
                 self.saved_providers.swap_remove(i)
             } else {
                 // CAT_MODEL describes the startup provider only.
-                let model = service.presets().first().map(|s| s.to_string());
-                Provider::new(Some(service), model)?
+                Provider::new(Some(service), Some(service.default_model()))?
             };
             self.saved_providers
                 .push(std::mem::replace(&mut self.agent.provider, next));

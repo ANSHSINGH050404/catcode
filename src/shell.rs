@@ -95,7 +95,13 @@ pub async fn run(root: &Path, script: &str) -> Result<String> {
     .context("Command timed out after 120 seconds")??;
     // wait() has already reaped a command that finished normally.
     running.0 = None;
-    let output = limited(format!("{status}\n{out}\n{err}"));
+    // An unsuccessful build can print pages of progress before its short
+    // diagnostic. Keep stderr first when the two streams compete for space.
+    let output = if !status.success() && !err.is_empty() {
+        limited(format!("{status}\n{err}\n{out}"))
+    } else {
+        limited(format!("{status}\n{out}\n{err}"))
+    };
     ensure!(status.success(), "{output}");
     Ok(output)
 }
@@ -111,6 +117,20 @@ mod tests {
         assert!(output.contains("hello"));
         let error = run(root.path(), "exit 7").await.unwrap_err();
         assert!(error.to_string().contains('7'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_commands_keep_stderr_after_large_stdout() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        #[cfg(windows)]
+        let script = "Write-Output ('x' * 32768); Write-Error 'build failed'; exit 1";
+        #[cfg(not(windows))]
+        let script = "printf '%32768s' x; echo 'build failed' >&2; exit 1";
+        let result = run(root.path(), script).await.unwrap_err().to_string();
+        assert!(result.contains("build failed"));
+        assert!(result.ends_with("[Output truncated]"));
+        assert!(result.len() < MAX_OUTPUT + 30);
         Ok(())
     }
 

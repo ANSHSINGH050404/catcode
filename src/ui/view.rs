@@ -581,6 +581,9 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
 }
 
 fn toast(f: &mut Frame, area: Rect, app: &App) {
+    if app.notice_until.is_none() {
+        return;
+    }
     let Some(message) = app.notice.as_deref() else {
         return;
     };

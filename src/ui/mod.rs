@@ -91,7 +91,7 @@ pub async fn open(
                 app.listed_models(result);
                 dirty = true;
             }
-            _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) || app.notice.is_some() => {
+            _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) || app.notice_until.is_some() => {
                 if app.expire_notice() {
                     dirty = true;
                 }
@@ -194,11 +194,18 @@ impl App {
     }
 
     pub(super) fn expire_notice(&mut self) -> bool {
-        if self.notice.is_some()
-            && self
-                .notice_until
-                .is_some_and(|until| Instant::now() >= until)
-        {
+        if self.notice.is_none() {
+            return false;
+        }
+        if self.picker.is_some() || self.key_input.is_some() {
+            // A dialog can cover the whole notification area. Start its
+            // timeout when the user can actually see the notice.
+            self.notice_until = None;
+            return false;
+        }
+        let now = Instant::now();
+        let until = self.notice_until.get_or_insert(now + NOTICE_DURATION);
+        if now >= *until {
             self.clear_notice();
             true
         } else {

@@ -764,3 +764,25 @@ fn smallest_transcript_opens_on_content_instead_of_the_spacer() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn notices_wait_until_connection_and_model_dialogs_close() -> Result<()> {
+    let mut app = app()?;
+    app.switch_provider("openai")?;
+    let screen = draw(&mut app, 80, 18)?.0;
+    assert!(screen.contains("OpenAI key") && !screen.contains("Notice"));
+    app.key(press(KeyCode::Esc));
+    app.agent.provider.set_key("dummy")?;
+    app.switch_provider("openai")?;
+    app.listed_models(Ok((0..20)
+        .map(|i| model(&format!("model{i}"), Some(true)))
+        .collect()));
+    app.paste("model");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Search: model") && screen.contains("test-model"));
+    assert!(app.notice_until.is_none());
+    app.key(press(KeyCode::Esc));
+    assert!(draw(&mut app, 80, 24)?.0.contains("Notice"));
+    assert!(app.notice_until.unwrap() > Instant::now());
+    Ok(())
+}

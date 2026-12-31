@@ -187,7 +187,8 @@ impl Editor {
         let (mut x, mut y, mut col, mut start) = (0, 0, 0, 0);
         for (index, grapheme) in self.text.grapheme_indices(true) {
             let cells = grapheme.width();
-            if grapheme != "\n" && col > 0 && col + cells > width {
+            let at_full_line_end = grapheme == "\n" && index == self.cursor && col >= width;
+            if at_full_line_end || (grapheme != "\n" && col > 0 && col + cells > width) {
                 lines.push(&self.text[start..index]);
                 start = index;
                 col = 0;
@@ -243,6 +244,19 @@ mod tests {
         e.key(key(KeyCode::Backspace));
         assert_eq!(e.text, "abca\u{301}");
         assert_eq!(e.cursor, e.text.len());
+    }
+
+    #[test]
+    fn full_line_cursor_wraps_before_an_explicit_newline() {
+        let mut e = Editor::default();
+        e.insert("ab猫\nef");
+        e.key(key(KeyCode::Up));
+        e.key(key(KeyCode::End));
+        let rows = e.rows(4);
+        assert_eq!(rows.lines, ["ab猫", "", "ef"]);
+        assert_eq!((rows.x, rows.y), (0, 1));
+        e.key(key(KeyCode::Left));
+        assert_eq!((e.rows(4).x, e.rows(4).y), (2, 0));
     }
 
     #[test]

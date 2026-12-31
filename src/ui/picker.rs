@@ -50,14 +50,6 @@ impl Menu {
     }
 }
 
-fn merge_tools(a: Option<bool>, b: Option<bool>) -> Option<bool> {
-    match (a, b) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), _) | (_, Some(false)) => Some(false),
-        (None, None) => None,
-    }
-}
-
 pub(super) struct Item {
     pub label: String,
     pub detail: String,
@@ -69,19 +61,12 @@ pub(super) struct Picker {
     pub items: Vec<Item>,
     pub query: String,
     pub invalid_query: bool,
+    pub matches: usize,
     pub selection_pending_draw: bool,
     models: Vec<Model>,
     pub request: Option<BoxFuture<'static, Result<Vec<Model>>>>,
     pub failed: bool,
     pub service: Service,
-}
-
-fn merge_model(models: &mut Vec<Model>, incoming: Model) {
-    if let Some(existing) = models.iter_mut().find(|model| model.id == incoming.id) {
-        existing.tools = merge_tools(existing.tools, incoming.tools);
-    } else if !incoming.id.is_empty() {
-        models.push(incoming);
-    }
 }
 
 impl Picker {
@@ -92,6 +77,7 @@ impl Picker {
             items: Vec::new(),
             query: String::new(),
             invalid_query: false,
+            matches: 0,
             selection_pending_draw: false,
             models: Vec::new(),
             request: None,
@@ -101,33 +87,41 @@ impl Picker {
     }
 
     fn models(provider: &Provider, cached: Option<Vec<Model>>) -> Self {
-        let mut models = Vec::new();
-        if let Some(cached) = cached {
-            for model in cached {
-                merge_model(&mut models, model);
-            }
-        } else {
-            for id in provider.service.presets() {
-                merge_model(
-                    &mut models,
-                    Model {
-                        id: (*id).to_owned(),
-                        tools: None,
-                    },
-                );
-            }
-        }
-        merge_model(
-            &mut models,
-            Model {
-                id: provider.model.clone(),
-                tools: None,
-            },
-        );
         let mut picker = Self::new(Menu::Models, provider);
-        picker.models = models;
-        picker.filter_models(provider);
+        let models = cached.unwrap_or_else(|| {
+            std::iter::once(provider.model.as_str())
+                .chain(provider.service.presets().iter().copied())
+                .map(|id| Model {
+                    id: id.to_owned(),
+                    name: None,
+                    tools: None,
+                })
+                .collect()
+        });
+        picker.set_models(models, provider);
         picker
+    }
+
+    fn request_models(&mut self, provider: &Provider) {
+        if provider.ready() && self.request.is_none() {
+            let provider = provider.clone();
+            self.failed = false;
+            self.request = Some(Box::pin(async move { provider.models().await }));
+        }
+    }
+
+    fn set_models(&mut self, mut models: Vec<Model>, provider: &Provider) {
+        // Sort once per catalog, not on every keystroke.
+        models.sort_by_cached_key(|model| {
+            (
+                model.id != provider.model,
+                model.tools == Some(false),
+                model.id.to_ascii_lowercase(),
+            )
+        });
+        models.dedup_by(|a, b| a.id == b.id);
+        self.models = models;
+        self.filter_models(provider);
     }
 
     fn refresh(&mut self, query: &str, provider: &Provider, saved: &[Provider], theme: Theme) {
@@ -191,51 +185,36 @@ impl Picker {
         }
     }
 
-    pub(super) fn filter_models(&mut self, provider: &Provider) {
+    fn filter_models(&mut self, provider: &Provider) {
         self.selected = 0;
-        if !self.models.iter().any(|model| model.id == provider.model) {
-            self.models.push(Model {
-                id: provider.model.clone(),
-                tools: None,
-            });
-        }
-        let lower = self.query.to_ascii_lowercase();
-        let mut indices: Vec<usize> = (0..self.models.len())
-            .filter(|&index| self.models[index].id.to_ascii_lowercase().contains(&lower))
-            .collect();
-        let current = provider.model.clone();
-        indices.sort_by(|&a, &b| {
-            let left = &self.models[a];
-            let right = &self.models[b];
-            let left_disabled = left.tools == Some(false);
-            let right_disabled = right.tools == Some(false);
-            let left_current = left.id == current;
-            let right_current = right.id == current;
-            right_current
-                .cmp(&left_current)
-                .then_with(|| left_disabled.cmp(&right_disabled))
-                .then_with(|| {
-                    left.id
-                        .to_ascii_lowercase()
-                        .cmp(&right.id.to_ascii_lowercase())
-                })
-                .then_with(|| left.id.cmp(&right.id))
-        });
+        let lower = self.query.to_lowercase();
         self.items.clear();
-        for index in indices {
-            let model = &self.models[index];
+        for model in &self.models {
+            if !lower.is_empty()
+                && !model.id.to_lowercase().contains(&lower)
+                && !model
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.to_lowercase().contains(&lower))
+            {
+                continue;
+            }
             let mut detail = Vec::new();
-            if model.id == current {
+            if model.id == provider.model {
                 detail.push("Current");
             }
             if model.tools == Some(false) {
                 detail.push("no tools");
+            }
+            if let Some(name) = model.name.as_deref() {
+                detail.push(name);
             }
             self.items.push(Item {
                 label: model.id.clone(),
                 detail: detail.join(" · "),
             });
         }
+        self.matches = self.items.len();
         if valid_model(&self.query) && !self.items.iter().any(|item| item.label == self.query) {
             self.items.push(Item {
                 label: self.query.clone(),
@@ -305,8 +284,11 @@ impl App {
             if !cleaned.is_empty()
                 && let Some(picker) = &mut self.picker
             {
-                picker.invalid_query =
-                    cleaned.len() > MAX_MODEL_BYTES - picker.query.len() || !valid_model(cleaned);
+                picker.invalid_query = cleaned.len() > MAX_MODEL_BYTES - picker.query.len()
+                    || cleaned.contains(char::is_control)
+                    || (!valid_model(cleaned)
+                        && picker.request.is_none()
+                        && !picker.models.iter().any(|m| m.name.is_some()));
                 if !picker.invalid_query {
                     picker.query.push_str(cleaned);
                     self.refilter_models();
@@ -365,9 +347,8 @@ impl App {
         let cached = self.model_cache.get(&service).cloned();
         let has_cache = cached.is_some();
         let mut picker = Picker::models(&self.agent.provider, cached);
-        if !has_cache && self.agent.provider.ready() {
-            let provider = self.agent.provider.clone();
-            picker.request = Some(Box::pin(async move { provider.models().await }));
+        if !has_cache {
+            picker.request_models(&self.agent.provider);
         }
         self.picker = Some(picker);
     }
@@ -382,38 +363,29 @@ impl App {
     }
 
     pub(super) fn listed_models(&mut self, result: Result<Vec<Model>>) {
-        let current = self.agent.provider.model.clone();
         let Some(picker) = &mut self.picker else {
             return;
         };
         if picker.menu != Menu::Models {
             return;
         }
+        // A query typed while loading may initially have only the manual ID row.
+        // Once names arrive, prefer a matching model to submitting the search text.
+        let had_matches = picker.matches > 0;
         let previous = picker.items.get(picker.selected).map(|i| i.label.clone());
         let service = picker.service;
         picker.request = None;
         match result {
             Ok(models) => {
-                let mut options = Vec::with_capacity(models.len());
-                for model in models {
-                    merge_model(&mut options, model);
-                }
-                self.model_cache.insert(service, options.clone());
-                merge_model(
-                    &mut options,
-                    Model {
-                        id: current,
-                        tools: None,
-                    },
-                );
-                picker.models = options;
+                self.model_cache.insert(service, models.clone());
+                picker.set_models(models, &self.agent.provider);
                 picker.failed = false;
             }
             Err(_) => picker.failed = true,
         }
-        let provider = &self.agent.provider;
-        picker.filter_models(provider);
-        if let Some(label) = previous {
+        if !had_matches && picker.matches > 0 {
+            picker.selection_pending_draw = true;
+        } else if let Some(label) = previous {
             if let Some(index) = picker.items.iter().position(|item| item.label == label) {
                 picker.selected = index;
             } else {
@@ -530,6 +502,7 @@ impl App {
             match key.code {
                 KeyCode::Esc => close = true,
                 KeyCode::Char('c') if ctrl => close = true,
+                KeyCode::Char('r') if ctrl && press => picker.request_models(&self.agent.provider),
                 KeyCode::Char('u') if ctrl => {
                     picker.invalid_query = false;
                     if !picker.query.is_empty() {
@@ -555,7 +528,7 @@ impl App {
                     }
                     return;
                 }
-                KeyCode::Char(c) if !ctrl && !alt && !c.is_control() && !c.is_whitespace() => {
+                KeyCode::Char(c) if !ctrl && !alt && !c.is_control() => {
                     picker.invalid_query = picker.query.len() + c.len_utf8() > MAX_MODEL_BYTES;
                     if picker.invalid_query {
                         return;

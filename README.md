@@ -15,7 +15,11 @@ cargo build --release --locked
 
 PowerShell uses `cat` as an alias for `Get-Content`. Use the executable path above to keep the alias intact. On Unix, use `./target/release/cat` to avoid shadowing the system utility.
 
-The interface opens without credentials. Set up a provider and model before sending a prompt. In the TUI, type `/` to pick a command, `/provider` to switch services, `/connect` to save a key for the current provider, and `/model` to choose a model. Choosing a provider that has no key opens a Connect dialog where you can paste the key; `/connect` reopens it for the current provider. After you save a key or switch to a provider with no model chosen yet, the model picker opens and loads that provider's `/models` list. Type to filter, use ↑/↓ to scroll, Enter to select, or Esc to keep the current model. Models are sorted with the current model first, then tool-capable models alphabetically, then models marked `no tools`. The list is cached for the session and reloaded when you change the key. `/model NAME` still sets a model directly. Keys entered with `/connect` are saved in `auth.json` and reused on later launches; environment variables take precedence over stored keys.
+Type `/provider` to choose a service and `/connect` to save a key for it. Keys entered in the terminal are saved in `auth.json` and reused on later launches. Environment variables take precedence over stored keys.
+
+With a key configured, **`/model`** lists every model the active provider returns for that key, across all pages. The picker also opens the first time you connect to a provider. Type part of a name or ID to filter, use ↑/↓ or Page Up/Page Down to browse, and press Enter to select or Esc to keep your current model. The list is cached for the session. Press **Ctrl+R** to refresh it. Changing the key clears the cache.
+
+The current model appears first when listed. Models marked `no tools` appear last. Some models in the catalog may not support chat or tool calls. You can still set an ID directly with `/model ID`. Without a key, hosted providers show presets.
 
 - For OpenAI, set `OPENAI_API_KEY` in the launching shell. The default model is `gpt-4o-mini`. Override it with `CAT_MODEL` or `--model`.
 - For Gemini, set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
@@ -30,7 +34,7 @@ $env:CAT_MODEL = "your-local-model"
 
 Choose a provider explicitly with `--provider gemini|openrouter|openai|custom` or `CAT_PROVIDER`. Without either, the client detects the provider from the environment: `CAT_BASE_URL`, then `OPENAI_BASE_URL` or `OPENAI_API_KEY`, then `GEMINI_API_KEY`, then `OPENROUTER_API_KEY`. If none of these or a saved provider is configured, `GOOGLE_API_KEY` selects Gemini. Use `--provider` to pin the service.
 
-The client appends `/chat/completions` and `/models` to the API root. `CAT_BASE_URL` takes precedence over `OPENAI_BASE_URL`. A provider selection binds its credentials and API root together: custom roots only receive `CAT_API_KEY`, never another provider's key. Otherwise OpenAI uses `CAT_API_KEY` or falls back to `OPENAI_API_KEY` when no `CAT_BASE_URL` is set.
+The client uses `/chat/completions` for chat and `/models` for discovery. OpenRouter uses `/models/user?output_modalities=all` for discovery. `CAT_BASE_URL` takes precedence over `OPENAI_BASE_URL`. A provider selection binds its credentials and API root together: custom roots only receive `CAT_API_KEY`, never another provider's key. Otherwise OpenAI uses `CAT_API_KEY` or falls back to `OPENAI_API_KEY` when no `CAT_BASE_URL` is set.
 
 ## Work in the terminal
 

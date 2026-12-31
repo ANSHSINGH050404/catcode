@@ -55,6 +55,7 @@ fn close_dialog(app: &mut App) {
 fn model(id: &str, tools: Option<bool>) -> crate::provider::Model {
     crate::provider::Model {
         id: id.to_owned(),
+        name: None,
         tools,
     }
 }
@@ -853,5 +854,206 @@ fn model_reload_cannot_accept_a_replacement_before_rendering_it() -> Result<()> 
     assert!(draw(&mut app, 80, 24)?.0.contains("other-mini"));
     app.key(press(KeyCode::Enter));
     assert_eq!(app.agent.provider.model, "other-mini");
+    Ok(())
+}
+
+fn model_server(pages: Vec<(&'static str, serde_json::Value)>) -> Result<String> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}/v1/", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for (path, body) in pages {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&conn).lines().map(|line| line.unwrap());
+            assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+            let headers: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            assert!(
+                headers
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("authorization: bearer test-key"))
+            );
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.to_string().len()).unwrap();
+        }
+    });
+    Ok(base)
+}
+
+#[tokio::test]
+async fn connected_model_picker_lists_every_page_and_selects_by_display_name() -> Result<()> {
+    use serde_json::json;
+
+    let base = model_server(vec![
+        (
+            "/v1/models",
+            json!({
+                "data": [{"id":"alpha"}, {"id":"org/beta"}],
+                "has_more":true, "last_id":"org/beta"
+            }),
+        ),
+        (
+            "/v1/models?after=org%2Fbeta",
+            json!({
+                "data":[{"id":"org/beta", "name":"Night Owl", "supported_parameters":[]}, {"id":"gamma"}],
+                "has_more":false
+            }),
+        ),
+        (
+            "/v1/models",
+            json!({"data":[{"id":"next","name":"Night Owl 2"}]}),
+        ),
+    ])?;
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.provider =
+        Provider::for_test_with_auth(Service::OpenAI, "unlisted", &base, tmp.path());
+    app.fill("/connect");
+    app.key(press(KeyCode::Enter));
+    app.paste("test-key");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_requesting(&app));
+    let models = App::model_list(&mut app.picker).await?;
+    app.listed_models(Ok(models));
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(
+        picker
+            .items
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "gamma", "org/beta"]
+    );
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Models · 3") && screen.contains("no tools · Night Owl"),
+        "{screen}"
+    );
+    app.paste("night OWL");
+    assert_eq!(app.picker.as_ref().unwrap().items.len(), 1);
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "org/beta");
+
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_cached(&app));
+    type_text(&mut app, "night owl");
+    assert_eq!(app.picker.as_ref().unwrap().items[0].label, "org/beta");
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    assert!(model_picker_requesting(&app));
+    let models = App::model_list(&mut app.picker).await?;
+    app.listed_models(Ok(models));
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Search: night owl") && screen.contains("Night Owl 2"),
+        "{screen}"
+    );
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "next");
+    Ok(())
+}
+
+#[tokio::test]
+async fn openrouter_picker_searches_the_full_key_specific_catalog_while_loading() -> Result<()> {
+    use serde_json::json;
+
+    let data: Vec<_> = (0..150)
+        .map(|i| {
+            json!({
+                "id": format!("org/model-{i}"),
+                "name": format!("Test Model {i}"),
+            })
+        })
+        .collect();
+    let base = model_server(vec![(
+        "/v1/models/user?output_modalities=all",
+        json!({"data": data}),
+    )])?;
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.provider =
+        Provider::for_test_with_auth(Service::OpenRouter, "openrouter/free", &base, tmp.path());
+    app.agent.provider.set_key("test-key")?;
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    app.paste("Model 149");
+    let models = App::model_list(&mut app.picker).await?;
+    app.listed_models(Ok(models));
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Models · 1 ") && screen.contains("org/model-149"),
+        "{screen}"
+    );
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(app.picker.as_ref().unwrap().items.len(), 150);
+    app.key(press(KeyCode::Up));
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Models · 150") && screen.contains("Test Model 99"),
+        "{screen}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn gemini_picker_follows_page_tokens_and_uses_the_model_id() -> Result<()> {
+    use serde_json::json;
+
+    let base = model_server(vec![
+        (
+            "/v1/models",
+            json!({"models": [{"name":"models/a"}], "nextPageToken":"a+b&c"}),
+        ),
+        (
+            "/v1/models?pageToken=a%2Bb%26c",
+            json!({"models":[{"name":"models/b", "displayName":"Bright Sky"}]}),
+        ),
+    ])?;
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.provider = Provider::for_test_with_auth(Service::Gemini, "a", &base, tmp.path());
+    app.agent.provider.set_key("test-key")?;
+    app.open_model_picker();
+    type_text(&mut app, "bright");
+    let models = App::model_list(&mut app.picker).await?;
+    assert_eq!(models.len(), 2);
+    app.listed_models(Ok(models));
+    assert!(draw(&mut app, 80, 24)?.0.contains("Bright Sky"));
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "b");
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_model_list_never_replaces_a_working_catalog() -> Result<()> {
+    use serde_json::json;
+
+    let page = json!({"data":[{"id":"partial"}], "has_more":true,"last_id":"again"});
+    let base = model_server(vec![
+        ("/v1/models", page.clone()),
+        ("/v1/models?after=again", page),
+    ])?;
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.provider = Provider::for_test_with_auth(Service::Custom, "saved", &base, tmp.path());
+    app.agent.provider.set_key("test-key")?;
+    app.model_cache
+        .insert(Service::Custom, vec![model("saved", None)]);
+    app.open_model_picker();
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    let result = App::model_list(&mut app.picker).await;
+    assert!(
+        result
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("Repeated model list cursor")
+    );
+    app.listed_models(result);
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Could not list models") && !screen.contains("partial"));
+    assert_eq!(app.model_cache[&Service::Custom], [model("saved", None)]);
     Ok(())
 }

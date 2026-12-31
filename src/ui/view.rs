@@ -468,9 +468,13 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     }
     let theme = app.theme;
     let max_height = prompt_y.saturating_sub(area.y).saturating_sub(1);
-    let width = area.width.min(72);
-    let x = area.x + (area.width - width) / 2;
     let modal = picker.menu == Menu::Models;
+    let width = if modal {
+        area.width
+    } else {
+        area.width.min(72)
+    };
+    let x = area.x + (area.width - width) / 2;
     let failed = modal && picker.failed;
     let search_rows = u16::from(modal);
     let desired = picker.items.len() + usize::from(modal) + usize::from(failed) + 2;
@@ -489,12 +493,10 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         Menu::Providers => " Providers ".to_owned(),
         Menu::Themes => " Themes ".to_owned(),
         Menu::Models => {
-            let count = picker
-                .items
-                .iter()
-                .filter(|item| item.detail != "Use exact ID")
-                .count();
-            let mut title = format!(" Models · {count}");
+            let mut title = format!(" Models · {}", picker.matches);
+            if !app.agent.provider.ready() {
+                title.push_str(" · presets");
+            }
             if picker.request.is_some() {
                 title.push_str(" · loading…");
             }
@@ -527,7 +529,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         let line = if picker.invalid_query {
             Line::from(" Enter one valid model ID").fg(theme.danger)
         } else if picker.query.is_empty() {
-            Line::from(" Search: type to filter models").fg(theme.muted)
+            Line::from(" Search: model name or ID").fg(theme.muted)
         } else {
             Line::from(vec![
                 Span::styled(" Search: ", Style::default().fg(theme.muted)),
@@ -544,6 +546,8 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         if list_height > 0 {
             let message = if modal && picker.request.is_some() {
                 " Loading models…"
+            } else if modal && picker.query.is_empty() && !picker.failed {
+                " No models returned"
             } else {
                 " No matches"
             };
@@ -568,8 +572,12 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
                     Style::default().fg(theme.text)
                 },
             )];
-            if !detail.is_empty() && used + detail.width() + 2 <= avail {
-                spans.push(Span::raw(" ".repeat(avail - used - detail.width() - 1)));
+            if !detail.is_empty()
+                && used + 2 < avail
+                && (modal || used + detail.width() + 2 <= avail)
+            {
+                let gap = (avail - used - 1).saturating_sub(detail.width()).max(1);
+                spans.push(Span::raw(" ".repeat(gap)));
                 spans.push(Span::styled(
                     detail.to_owned(),
                     Style::default().fg(if selected { theme.bg } else { theme.muted }),
@@ -591,7 +599,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     }
     if failed {
         f.render_widget(
-            Line::from(" Could not list models · type an ID").fg(theme.danger),
+            Line::from(" Could not list models · Ctrl+R to retry or type an ID").fg(theme.danger),
             row(inner, search_rows + list_height as u16),
         );
     }
@@ -738,14 +746,12 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         .as_ref()
         .is_some_and(|picker| picker.menu == Menu::Models)
     {
-        keys(
-            &theme,
-            &[
-                ("↑↓", "scroll"),
-                ("enter", "select"),
-                ("esc", "keep current"),
-            ],
-        )
+        let mut shortcuts = vec![("↑↓", "scroll"), ("enter", "select")];
+        if app.agent.provider.ready() {
+            shortcuts.push(("ctrl+r", "refresh"));
+        }
+        shortcuts.push(("esc", "keep current"));
+        keys(&theme, &shortcuts)
     } else if app.picker.is_some() {
         keys(
             &theme,

@@ -1,7 +1,10 @@
 mod auth;
 mod config;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
@@ -32,8 +35,67 @@ pub struct Provider {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Model {
     pub id: String,
+    pub name: Option<String>,
     /// `None` means the provider did not advertise tool support.
     pub tools: Option<bool>,
+}
+
+impl Model {
+    fn from_value(value: &Value, service: Service) -> Option<Self> {
+        let raw = value["id"]
+            .as_str()
+            .or_else(|| value["name"].as_str())
+            .or_else(|| value.as_str())?;
+        let id = if service == Service::Gemini {
+            raw.strip_prefix("models/").unwrap_or(raw)
+        } else {
+            raw
+        };
+        if !valid_model(id) {
+            return None;
+        }
+
+        let name = ["displayName", "display_name", "name"]
+            .into_iter()
+            .filter_map(|key| value[key].as_str().map(str::trim))
+            .find(|&name| {
+                !name.is_empty()
+                    && name != raw
+                    && name != id
+                    && name.len() <= MAX_MODEL_BYTES
+                    && !name.contains(char::is_control)
+            })
+            .map(str::to_owned);
+        let tools = value["supported_parameters"]
+            .as_array()
+            .map(|supported| supported.iter().any(|p| p == "tools"));
+        Some(Self {
+            id: id.to_owned(),
+            name,
+            tools,
+        })
+    }
+}
+
+fn next_model_page(body: &Value) -> Result<Option<(&'static str, &str)>> {
+    for (field, param) in [
+        ("nextPageToken", "pageToken"),
+        ("next_page_token", "page_token"),
+        ("next_cursor", "cursor"),
+    ] {
+        if let Some(token) = body[field].as_str().filter(|s| !s.is_empty()) {
+            return Ok(Some((param, token)));
+        }
+    }
+    if body["has_more"] == true {
+        let cursor = body["last_id"]
+            .as_str()
+            .or_else(|| body["data"].as_array()?.last()?["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .context("Missing model list cursor")?;
+        return Ok(Some(("after", cursor)));
+    }
+    Ok(None)
 }
 
 impl Provider {
@@ -144,38 +206,53 @@ impl Provider {
     }
 
     pub async fn models(&self) -> Result<Vec<Model>> {
-        let request = self
-            .client
-            .get(self.base.join("models")?)
-            .timeout(Duration::from_secs(8));
-        let response = self.authenticated(request)?.send().await?;
-        let body = self.json_response(response).await?;
-        let data = body["data"].as_array().context("Missing model list")?;
-        let mut by_id: BTreeMap<String, Option<bool>> = BTreeMap::new();
-        for model in data {
-            let Some(mut id) = model["id"].as_str() else {
-                continue;
-            };
-            if self.service == Service::Gemini {
-                id = id.strip_prefix("models/").unwrap_or(id);
-            }
-            if !valid_model(id) {
-                continue;
-            }
-            let tools = model["supported_parameters"]
+        tokio::time::timeout(Duration::from_secs(60), self.list_model_pages())
+            .await
+            .context("Model listing timed out")?
+    }
+
+    async fn list_model_pages(&self) -> Result<Vec<Model>> {
+        let endpoint = self.base.join(match self.service {
+            Service::OpenRouter => "models/user?output_modalities=all",
+            _ => "models",
+        })?;
+        let mut url = endpoint.clone();
+        let mut seen = HashSet::new();
+        let mut by_id: BTreeMap<String, Model> = BTreeMap::new();
+        loop {
+            let request = self.client.get(url).timeout(Duration::from_secs(15));
+            let response = self.authenticated(request)?.send().await?;
+            let body = self.json_response(response).await?;
+            let data = body["data"]
                 .as_array()
-                .map(|supported| supported.iter().any(|p| p == "tools"));
-            by_id
-                .entry(id.to_owned())
-                .and_modify(|existing| *existing = merge_tools(*existing, tools))
-                .or_insert(tools);
+                .or_else(|| body["models"].as_array())
+                .context("Missing model list")?;
+            for model in data
+                .iter()
+                .filter_map(|value| Model::from_value(value, self.service))
+            {
+                by_id
+                    .entry(model.id.clone())
+                    .and_modify(|existing| {
+                        existing.tools = merge_tools(existing.tools, model.tools);
+                        if existing.name.is_none() {
+                            existing.name.clone_from(&model.name);
+                        }
+                    })
+                    .or_insert(model);
+            }
+            let Some((param, cursor)) = next_model_page(&body)? else {
+                break;
+            };
+            ensure!(
+                seen.insert((param, cursor.to_owned())),
+                "Repeated model list cursor"
+            );
+            // Only send credentials to the configured endpoint, never to a URL from a page.
+            url = endpoint.clone();
+            url.query_pairs_mut().append_pair(param, cursor);
         }
-        let models: Vec<_> = by_id
-            .into_iter()
-            .map(|(id, tools)| Model { id, tools })
-            .collect();
-        ensure!(!models.is_empty(), "No models listed");
-        Ok(models)
+        Ok(by_id.into_values().collect())
     }
 
     fn checked(&self, packet: Value) -> Result<Value> {
@@ -623,18 +700,22 @@ mod tests {
             [
                 Model {
                     id: "alpha".into(),
+                    name: None,
                     tools: None
                 },
                 Model {
                     id: "beta".into(),
+                    name: None,
                     tools: None
                 },
                 Model {
                     id: "no-tools".into(),
+                    name: None,
                     tools: Some(false)
                 },
                 Model {
                     id: "tool".into(),
+                    name: None,
                     tools: Some(true)
                 }
             ]

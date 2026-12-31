@@ -51,8 +51,11 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/provider [NAME]` | Choose or switch provider with the picker |
 | `/connect [NAME]` | Save an API key for the current or named provider |
 | `/model [NAME]` | Search or set the model for this session |
+| `/theme [NAME]` | Pick or switch the color theme |
 | `/new` · `/resume` | Start fresh · reopen the last saved conversation |
 | `/help` · `/quit` | Show controls · exit |
+
+`/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
 
 ## One-shot prompts
 
@@ -73,6 +76,7 @@ git diff | .\target\release\cat.exe run "Review this diff"
 - The app requires a fresh read before overwriting a file. It checks the contents again after review. Stopping a turn leaves already approved changes in place.
 - Approved commands run in the project with your account's permissions, including access outside the project. The shell is PowerShell on Windows and `/bin/sh` on Unix. Check the entire command before accepting.
 - The last completed conversation per project is stored as plain JSON in the user's local app data directory, under `cat`. It keeps up to 50 turns of prompts, replies, and tool summaries. Set `CAT_DATA_DIR` to choose a directory or pass `--no-save` to keep a session in memory. A new conversation replaces the previous save on its first completed turn.
+- The selected color theme is stored in `settings.json` in the same app data directory. It contains no credentials; delete the file to return to the default theme.
 
 ## Verify
 

@@ -18,6 +18,7 @@ fn cat(root: &Path) -> Command {
         .env_remove("CAT_API_KEY")
         .env_remove("CAT_BASE_URL")
         .env_remove("CAT_PROVIDER")
+        .env_remove("CAT_THEME")
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
@@ -222,7 +223,7 @@ fn provider_errors_are_redacted_and_partial_responses_are_not_saved() {
 fn cli_usage_and_local_failures_need_no_provider() {
     let tmp = tempfile::tempdir().unwrap();
     let help = ok(cat(tmp.path()).arg("--help").output().unwrap());
-    assert!(help.contains("cat run"));
+    assert!(help.contains("cat run") && help.contains("--theme"));
     for (args, expected) in [
         (vec!["run"], "Provide a message"),
         (vec!["run", "test"], "OPENAI_API_KEY"),
@@ -254,6 +255,24 @@ fn cli_usage_and_local_failures_need_no_provider() {
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("Invalid CAT_PROVIDER"), "{error}");
+    let output = cat(tmp.path())
+        .args(["run", "--theme", "unknown", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("Invalid --theme") && error.contains("Choose a theme"),
+        "{error}"
+    );
+    let output = cat(tmp.path())
+        .env("CAT_THEME", "unknown")
+        .args(["run", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Invalid CAT_THEME"), "{error}");
 }
 
 #[test]

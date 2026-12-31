@@ -9,7 +9,13 @@ fn app() -> Result<App> {
         workspace: Workspace::open(std::path::Path::new("."))?,
         mode: Mode::Build,
     };
-    Ok(App::new(agent, Session::default(), None))
+    Ok(App::new(
+        agent,
+        Session::default(),
+        None,
+        crate::theme::Theme::default(),
+        None,
+    ))
 }
 
 fn type_text(app: &mut App, text: &str) {
@@ -236,8 +242,74 @@ fn slash_picker_filters_completes_and_applies_models() -> Result<()> {
     assert!(app.help);
     let help = draw(&mut app, 100, 30)?.0;
     assert!(help.contains("/connect") && help.contains("GEMINI_API_KEY"));
+    assert!(help.contains("/theme"));
     app.key(press(KeyCode::Esc));
     assert!(!app.help);
+    Ok(())
+}
+
+#[test]
+fn theme_picker_filters_applies_and_persists() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.theme_store = Some(crate::theme::ThemeStore::at(tmp.path()));
+    type_text(&mut app, "/the");
+    assert!(draw(&mut app, 80, 24)?.0.contains("/theme"));
+    type_text(&mut app, "me");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.menu),
+        Some(Menu::Themes)
+    );
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Themes")
+            && screen.contains("opencode")
+            && screen.contains("tokyo-night")
+            && screen.contains("nord")
+    );
+    type_text(&mut app, "tokyo");
+    assert!(draw(&mut app, 80, 24)?.0.contains("tokyo-night"));
+    app.key(press(KeyCode::Enter));
+    assert!(app.picker.is_none());
+    assert!(app.editor.text.is_empty());
+    assert_eq!(app.theme.name, "tokyo-night");
+    assert_eq!(app.theme.bg, ratatui::style::Color::Rgb(26, 27, 38));
+    let notice = app.notice.as_deref().unwrap_or_default();
+    assert!(notice.contains("Theme") && notice.contains("tokyo-night"));
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("settings.json"))?)?;
+    assert_eq!(settings["theme"], "tokyo-night");
+
+    app.fill("/theme missing");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.theme.name, "tokyo-night");
+    assert!(app.notice_error);
+    assert!(app.notice.as_deref().unwrap().contains("Choose a theme"));
+    Ok(())
+}
+
+#[test]
+fn selected_theme_recolors_chrome_transcript_and_markdown() -> Result<()> {
+    let mut app = app()?;
+    app.theme = crate::theme::Theme::parse("dracula")?;
+    let mut turn = Turn::new("question".into());
+    turn.push_text("# Heading\n\n`code`");
+    app.session.finish(turn);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+    terminal.draw(|f| view::draw(f, &mut app))?;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer.content[0].bg, app.theme.bg);
+    let find = |symbol: &str| {
+        buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == symbol)
+            .unwrap_or_else(|| panic!("missing {symbol:?} on screen"))
+    };
+    assert_eq!(find("H").fg, app.theme.accent);
+    assert_eq!(find("Y").fg, app.theme.success);
+    assert_eq!(find("─").fg, app.theme.border);
     Ok(())
 }
 

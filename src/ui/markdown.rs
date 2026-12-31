@@ -3,8 +3,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::theme::{BORDER, CODE, DIM, GOLD, MINT, MUTED, PANEL, PURPLE, TEXT};
-use crate::display_text;
+use crate::{display_text, theme::Theme};
 
 const INDENT: &str = "  ";
 
@@ -249,7 +248,7 @@ struct CodeBlock {
     block_comment: bool,
 }
 
-pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
+pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) {
     let start = lines.len();
     let mut code: Option<CodeBlock> = None;
     let mut last_blank = false;
@@ -257,10 +256,10 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
         if let Some(block) = code.as_mut() {
             let line = raw.replace('\t', "    ");
             if fence(&line).is_some() {
-                lines.push(code_footer());
+                lines.push(code_footer(theme));
                 code = None;
             } else {
-                lines.push(code_line(block, &line));
+                lines.push(code_line(block, &line, theme));
             }
             last_blank = false;
             continue;
@@ -269,13 +268,13 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
         if is_rule(&expanded) {
             lines.push(Line::from(Span::styled(
                 format!("{INDENT}{}", "\u{2500}".repeat(28)),
-                Style::default().fg(BORDER),
+                Style::default().fg(theme.border),
             )));
             last_blank = false;
             continue;
         }
         if let Some(lang) = fence(&expanded) {
-            lines.push(code_top(lang));
+            lines.push(code_top(lang, theme));
             code = Some(CodeBlock {
                 syntax: syntax_for(lang),
                 block_comment: false,
@@ -293,12 +292,16 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
         last_blank = false;
         if let Some((level, content)) = heading(&expanded) {
             let style = match level {
-                1 => Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
-                2 => Style::default().fg(MINT).add_modifier(Modifier::BOLD),
-                _ => Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+                1 => Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+                2 => Style::default()
+                    .fg(theme.success)
+                    .add_modifier(Modifier::BOLD),
+                _ => Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             };
             let mut spans = vec![Span::raw(INDENT)];
-            spans.extend(inline(content, style));
+            spans.extend(inline(content, style, theme));
             lines.push(Line::from(spans));
             continue;
         }
@@ -308,11 +311,14 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
         if let Some((level, content)) = quote(trimmed) {
             let mut spans = vec![Span::raw(format!("{INDENT}{indent}"))];
             for _ in 0..level {
-                spans.push(Span::styled("\u{2502} ", Style::default().fg(DIM)));
+                spans.push(Span::styled("\u{2502} ", Style::default().fg(theme.dim)));
             }
             spans.extend(inline(
                 content,
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::ITALIC),
+                theme,
             ));
             lines.push(Line::from(spans));
             continue;
@@ -320,27 +326,27 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str) {
         if let Some(content) = bullet(trimmed) {
             let mut spans = vec![
                 Span::raw(format!("{INDENT}{indent}")),
-                Span::styled("\u{2022} ", Style::default().fg(GOLD)),
+                Span::styled("\u{2022} ", Style::default().fg(theme.accent)),
             ];
-            spans.extend(inline(content, Style::default().fg(TEXT)));
+            spans.extend(inline(content, Style::default().fg(theme.text), theme));
             lines.push(Line::from(spans));
             continue;
         }
         if let Some((marker, content)) = numbered(trimmed) {
             let mut spans = vec![
                 Span::raw(format!("{INDENT}{indent}")),
-                Span::styled(format!("{marker} "), Style::default().fg(GOLD)),
+                Span::styled(format!("{marker} "), Style::default().fg(theme.accent)),
             ];
-            spans.extend(inline(content, Style::default().fg(TEXT)));
+            spans.extend(inline(content, Style::default().fg(theme.text), theme));
             lines.push(Line::from(spans));
             continue;
         }
         let mut spans = vec![Span::raw(INDENT)];
-        spans.extend(inline(&expanded, Style::default().fg(TEXT)));
+        spans.extend(inline(&expanded, Style::default().fg(theme.text), theme));
         lines.push(Line::from(spans));
     }
     if code.is_some() {
-        lines.push(code_footer());
+        lines.push(code_footer(theme));
     }
     while lines.len() > start && lines.last().is_some_and(|line| line.spans.is_empty()) {
         lines.pop();
@@ -409,7 +415,7 @@ fn numbered(line: &str) -> Option<(&str, &str)> {
     Some((&line[..digits + 1], content))
 }
 
-fn code_top(lang: &str) -> Line<'static> {
+fn code_top(lang: &str, theme: &Theme) -> Line<'static> {
     let label: String = if lang.is_empty() {
         "code".into()
     } else {
@@ -417,32 +423,35 @@ fn code_top(lang: &str) -> Line<'static> {
     };
     Line::from(vec![
         Span::raw(INDENT),
-        Span::styled("\u{256d}\u{2500} ", Style::default().fg(DIM)),
+        Span::styled("\u{256d}\u{2500} ", Style::default().fg(theme.dim)),
         Span::styled(
             display_text(&label),
-            Style::default().fg(CODE).add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.code).add_modifier(Modifier::BOLD),
         ),
     ])
 }
 
-fn code_footer() -> Line<'static> {
+fn code_footer(theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::raw(INDENT),
-        Span::styled("\u{2570}\u{2500}", Style::default().fg(DIM)),
+        Span::styled("\u{2570}\u{2500}", Style::default().fg(theme.dim)),
     ])
 }
 
-fn code_line(block: &mut CodeBlock, line: &str) -> Line<'static> {
+fn code_line(block: &mut CodeBlock, line: &str, theme: &Theme) -> Line<'static> {
     let mut spans = vec![Span::raw(INDENT)];
     if line.is_empty() {
-        spans.push(Span::styled("\u{2502}", Style::default().fg(DIM)));
+        spans.push(Span::styled("\u{2502}", Style::default().fg(theme.dim)));
         return Line::from(spans);
     }
-    spans.push(Span::styled("\u{2502} ", Style::default().fg(DIM)));
+    spans.push(Span::styled("\u{2502} ", Style::default().fg(theme.dim)));
     if let Some(syntax) = block.syntax {
-        highlight(&mut block.block_comment, syntax, line, &mut spans);
+        highlight(&mut block.block_comment, syntax, line, &mut spans, theme);
     } else {
-        spans.push(Span::styled(display_text(line), Style::default().fg(CODE)));
+        spans.push(Span::styled(
+            display_text(line),
+            Style::default().fg(theme.code),
+        ));
     }
     Line::from(spans)
 }
@@ -468,13 +477,16 @@ fn highlight(
     syntax: &Syntax,
     line: &str,
     spans: &mut Vec<Span<'static>>,
+    theme: &Theme,
 ) {
-    let base = Style::default().fg(TEXT);
-    let comment = Style::default().fg(MUTED).add_modifier(Modifier::ITALIC);
-    let string = Style::default().fg(MINT);
-    let number = Style::default().fg(GOLD);
-    let keyword = Style::default().fg(PURPLE);
-    let function = Style::default().fg(CODE);
+    let base = Style::default().fg(theme.text);
+    let comment = Style::default()
+        .fg(theme.muted)
+        .add_modifier(Modifier::ITALIC);
+    let string = Style::default().fg(theme.success);
+    let number = Style::default().fg(theme.accent);
+    let keyword = Style::default().fg(theme.keyword);
+    let function = Style::default().fg(theme.code);
     let mut plain = String::new();
     let mut index = 0;
     while index < line.len() {
@@ -603,11 +615,11 @@ enum Emphasis {
     Strike,
 }
 
-fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
-    inline_at(text, base, 0)
+fn inline(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
+    inline_at(text, base, 0, theme)
 }
 
-fn inline_at(text: &str, base: Style, depth: usize) -> Vec<Span<'static>> {
+fn inline_at(text: &str, base: Style, depth: usize, theme: &Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut plain = String::new();
     let mut index = 0;
@@ -645,7 +657,7 @@ fn inline_at(text: &str, base: Style, depth: usize) -> Vec<Span<'static>> {
                 flush(&mut plain, base, &mut spans);
                 spans.push(Span::styled(
                     display_text(code),
-                    Style::default().fg(CODE).bg(PANEL),
+                    Style::default().fg(theme.code).bg(theme.panel),
                 ));
                 index += end + 2;
                 continue;
@@ -656,12 +668,12 @@ fn inline_at(text: &str, base: Style, depth: usize) -> Vec<Span<'static>> {
             && let Some((label, url, consumed)) = link(rest)
         {
             flush(&mut plain, base, &mut spans);
-            let label_style = base.fg(CODE).add_modifier(Modifier::UNDERLINED);
-            spans.extend(inline_at(label, label_style, depth + 1));
+            let label_style = base.fg(theme.code).add_modifier(Modifier::UNDERLINED);
+            spans.extend(inline_at(label, label_style, depth + 1, theme));
             if !url.is_empty() && url != label {
                 spans.push(Span::styled(
                     format!(" ({})", display_text(url)),
-                    Style::default().fg(MUTED),
+                    Style::default().fg(theme.muted),
                 ));
             }
             index += consumed;
@@ -669,9 +681,9 @@ fn inline_at(text: &str, base: Style, depth: usize) -> Vec<Span<'static>> {
         }
         if depth < 8 {
             let previous = text[..index].chars().next_back();
-            if let Some((inner, consumed, style)) = emphasis(rest, base, previous) {
+            if let Some((inner, consumed, style)) = emphasis(rest, base, previous, theme) {
                 flush(&mut plain, base, &mut spans);
-                spans.extend(inline_at(inner, style, depth + 1));
+                spans.extend(inline_at(inner, style, depth + 1, theme));
                 index += consumed;
                 continue;
             }
@@ -692,7 +704,12 @@ fn link(text: &str) -> Option<(&str, &str, usize)> {
     Some((&text[1..label_end], url, label_end + url_end + 3))
 }
 
-fn emphasis(rest: &str, base: Style, previous: Option<char>) -> Option<(&str, usize, Style)> {
+fn emphasis<'a>(
+    rest: &'a str,
+    base: Style,
+    previous: Option<char>,
+    theme: &Theme,
+) -> Option<(&'a str, usize, Style)> {
     for (marker, kind) in [
         ("**", Emphasis::Bold),
         ("__", Emphasis::Bold),
@@ -725,7 +742,7 @@ fn emphasis(rest: &str, base: Style, previous: Option<char>) -> Option<(&str, us
         let style = match kind {
             Emphasis::Bold => base.add_modifier(Modifier::BOLD),
             Emphasis::Italic => base.add_modifier(Modifier::ITALIC),
-            Emphasis::Strike => base.fg(MUTED).add_modifier(Modifier::CROSSED_OUT),
+            Emphasis::Strike => base.fg(theme.muted).add_modifier(Modifier::CROSSED_OUT),
         };
         return Some((inner, marker.len() + end + marker.len(), style));
     }

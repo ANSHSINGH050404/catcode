@@ -3,7 +3,6 @@ mod markdown;
 mod picker;
 #[cfg(test)]
 mod tests;
-mod theme;
 mod view;
 
 use std::{
@@ -28,6 +27,7 @@ use crate::{
     agent::{Agent, Job, Mode, Update},
     provider::{Model, Provider, Service, valid_model},
     session::{Session, Store, Turn},
+    theme::{Theme, ThemeStore},
     tools::Review,
 };
 
@@ -50,12 +50,14 @@ pub async fn open(
     session: Session,
     store: Option<Store>,
     prompt: Option<String>,
+    theme: Theme,
+    theme_store: Option<ThemeStore>,
 ) -> Result<()> {
     let _restore = Restore;
     let mut terminal = ratatui::try_init()?;
     execute!(io::stdout(), EnableBracketedPaste)?;
     let mut events = EventStream::new();
-    let mut app = App::new(agent, session, store);
+    let mut app = App::new(agent, session, store, theme, theme_store);
     if let Some(prompt) = prompt {
         app.editor.insert(&prompt);
         app.submit();
@@ -121,6 +123,8 @@ struct App {
     review: Option<Review>,
     review_visible: bool,
     help: bool,
+    theme: Theme,
+    theme_store: Option<ThemeStore>,
     notice: Option<String>,
     notice_error: bool,
     notice_until: Option<Instant>,
@@ -131,7 +135,13 @@ struct App {
 }
 
 impl App {
-    fn new(agent: Agent, session: Session, store: Option<Store>) -> Self {
+    fn new(
+        agent: Agent,
+        session: Session,
+        store: Option<Store>,
+        theme: Theme,
+        theme_store: Option<ThemeStore>,
+    ) -> Self {
         let mut editor = Editor::default();
         for turn in &session.turns {
             editor.remember(turn.prompt.clone());
@@ -151,6 +161,8 @@ impl App {
             review: None,
             review_visible: false,
             help: false,
+            theme,
+            theme_store,
             notice: None,
             notice_error: false,
             notice_until: None,
@@ -253,6 +265,11 @@ impl App {
                     self.decided_providers.insert(self.agent.provider.service);
                 }
                 "/model" => self.notify_error("Enter a model ID without spaces."),
+                "/theme" if arg.is_empty() => self.fill("/theme "),
+                "/theme" => match Theme::parse(arg) {
+                    Ok(theme) => self.apply_theme(theme),
+                    Err(error) => self.notify_error(error.to_string()),
+                },
                 "/build" => self.agent.mode = Mode::Build,
                 "/plan" => self.agent.mode = Mode::Plan,
                 _ => self.notify_error("Unknown command. Type /help for commands."),
@@ -266,6 +283,22 @@ impl App {
             self.agent
                 .start(&self.session, prompt.to_owned(), Vec::new()),
         );
+    }
+
+    fn apply_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        let saved = self
+            .theme_store
+            .as_ref()
+            .context("No settings file location is available")
+            .and_then(|store| store.save(theme));
+        match saved {
+            Ok(()) => self.notify(format!("Theme · {}", theme.name)),
+            Err(error) => self.notify_error(format!(
+                "{} theme set for this session · Could not save: {error:#}",
+                theme.name
+            )),
+        }
     }
 
     fn interrupt(&mut self, turn: Turn, message: String, error: bool) {

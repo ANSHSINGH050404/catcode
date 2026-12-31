@@ -7,16 +7,11 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{
-    App, Mode,
-    editor::Rows,
-    markdown,
-    picker::Menu,
-    theme::{BG, BORDER, CODE, GOLD, MINT, MUTED, PANEL, RED, TEXT},
-};
+use super::{App, Mode, editor::Rows, markdown, picker::Menu};
 use crate::{
     display_text,
     session::{Part, Turn},
+    theme::Theme,
 };
 
 fn row(rect: Rect, n: u16) -> Rect {
@@ -35,36 +30,42 @@ fn centered(rect: Rect, width: u16) -> Rect {
 
 fn accent(app: &App) -> Color {
     match app.agent.mode {
-        Mode::Build => GOLD,
-        Mode::Plan => MINT,
+        Mode::Build => app.theme.accent,
+        Mode::Plan => app.theme.success,
     }
 }
 
-fn keys(items: &[(&'static str, &'static str)]) -> Line<'static> {
+fn keys(theme: &Theme, items: &[(&'static str, &'static str)]) -> Line<'static> {
     let mut spans = Vec::new();
     for (key, action) in items {
         if !spans.is_empty() {
             spans.push("   ".into());
         }
-        spans.push((*key).fg(TEXT).bold());
-        spans.push(format!(" {action}").fg(MUTED));
+        spans.push((*key).fg(theme.text).bold());
+        spans.push(format!(" {action}").fg(theme.muted));
     }
     Line::from(spans)
 }
 
-fn logo(f: &mut Frame, rect: Rect) {
+fn logo(f: &mut Frame, rect: Rect, theme: &Theme) {
     let lines = [
         (" /\\_/\\ ", "█▀▀  ▄▀█  ▀█▀"),
         ("( •.• )", "█    █▄█   █ "),
         (" > ^ < ", "▀▀▀  ▀ ▀   ▀ "),
     ];
     for (i, (face, word)) in lines.into_iter().enumerate() {
-        let line = Line::from(vec![face.fg(GOLD), "   ".into(), word.fg(TEXT).bold()]).centered();
+        let line = Line::from(vec![
+            face.fg(theme.accent),
+            "   ".into(),
+            word.fg(theme.text).bold(),
+        ])
+        .centered();
         f.render_widget(line, row(rect, i as u16));
     }
 }
 
 fn location(f: &mut Frame, rect: Rect, app: &App, home: bool) {
+    let theme = app.theme;
     let path = app.agent.workspace.root.to_string_lossy();
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let short = app
@@ -89,19 +90,20 @@ fn location(f: &mut Frame, rect: Rect, app: &App, home: bool) {
     };
     let mut spans = Vec::new();
     if !home {
-        spans.push("cat".bold().fg(GOLD));
-        spans.push("  /  ".fg(MUTED));
+        spans.push("cat".bold().fg(theme.accent));
+        spans.push("  /  ".fg(theme.muted));
     }
-    spans.push(display_text(path).fg(MUTED));
+    spans.push(display_text(path).fg(theme.muted));
     f.render_widget(Line::from(spans), Rect { width, ..rect });
-    f.render_widget(Line::from(label).right_aligned().fg(MUTED), rect);
+    f.render_widget(Line::from(label).right_aligned().fg(theme.muted), rect);
 }
 
 fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
+    let theme = app.theme;
     let color = accent(app);
     f.render_widget(
         Block::default()
-            .bg(PANEL)
+            .bg(theme.panel)
             .borders(Borders::LEFT)
             .border_style(color),
         rect,
@@ -111,12 +113,12 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
     let mut mode = vec![
         app.agent.mode.name().bold().fg(color),
         "   ".into(),
-        display_text(&app.agent.provider.model).fg(TEXT),
+        display_text(&app.agent.provider.model).fg(theme.text),
     ];
     let host = app.agent.provider.host();
     if status.width as usize > app.agent.provider.model.width() + host.width() + 25 {
-        mode.push("  ·  ".fg(MUTED));
-        mode.push(host.fg(MUTED));
+        mode.push("  ·  ".fg(theme.muted));
+        mode.push(host.fg(theme.muted));
     }
     f.render_widget(Line::from(mode), status);
     if let Some(job) = &app.job {
@@ -132,12 +134,12 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
         f.render_widget(Line::from(label).fg(color), row(inner, 0));
     } else if app.key_input.is_some() {
         f.render_widget(
-            Line::from("API key dialog open above…").fg(MUTED),
+            Line::from("API key dialog open above…").fg(theme.muted),
             row(inner, 0),
         );
     } else if app.picker.as_ref().is_some_and(|p| p.menu == Menu::Models) {
         f.render_widget(
-            Line::from("Model picker open above…").fg(MUTED),
+            Line::from("Model picker open above…").fg(theme.muted),
             row(inner, 0),
         );
     } else {
@@ -146,7 +148,7 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
                 Mode::Build => "Ask cat to build, fix, or explain…",
                 Mode::Plan => "Explore this project in read-only mode…",
             };
-            f.render_widget(Line::from(hint).fg(MUTED), row(inner, 0));
+            f.render_widget(Line::from(hint).fg(theme.muted), row(inner, 0));
         }
         let skip = (input.y + 1).saturating_sub(inner.height as usize);
         for (i, line) in input
@@ -156,34 +158,34 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
             .take(inner.height as usize)
             .enumerate()
         {
-            f.render_widget(Line::from(*line).fg(TEXT), row(inner, i as u16));
+            f.render_widget(Line::from(*line).fg(theme.text), row(inner, i as u16));
         }
         f.set_cursor_position((inner.x + input.x as u16, inner.y + (input.y - skip) as u16));
     }
 }
 
-fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn) {
-    lines.push(Line::from("You").bold().fg(MINT));
+fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn, theme: &Theme) {
+    lines.push(Line::from("You").bold().fg(theme.success));
     for line in turn.prompt.lines() {
-        lines.push(Line::from(format!("  {}", display_text(line))).fg(TEXT));
+        lines.push(Line::from(format!("  {}", display_text(line))).fg(theme.text));
     }
     lines.push(Line::default());
-    lines.push(Line::from("cat").fg(GOLD).bold());
+    lines.push(Line::from("cat").fg(theme.accent).bold());
     for part in &turn.parts {
         match part {
             Part::Tool { label, success } => {
                 let icon = if *success {
-                    "\u{2713} ".fg(MINT)
+                    "\u{2713} ".fg(theme.success)
                 } else {
-                    "\u{00d7} ".fg(RED)
+                    "\u{00d7} ".fg(theme.danger)
                 };
                 lines.push(Line::from(vec![
                     "  ".into(),
                     icon,
-                    display_text(label).fg(MUTED),
+                    display_text(label).fg(theme.muted),
                 ]));
             }
-            Part::Text(s) => markdown::render(lines, s),
+            Part::Text(s) => markdown::render(lines, s, theme),
         }
     }
     lines.push(Line::default());
@@ -199,6 +201,7 @@ fn viewport(f: &mut Frame, rect: Rect, lines: Vec<Line<'_>>, scroll: &mut u16, b
 }
 
 fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
+    let theme = app.theme;
     let area = Rect::new(rect.x, rect.y + 2, rect.width, rect.height - 5);
     app.page = area.height.saturating_sub(1).max(1);
     let (title, lines, legend) = if let Some(review) = &app.review {
@@ -207,13 +210,13 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
             .lines()
             .map(|s| {
                 let color = if s.starts_with('+') {
-                    MINT
+                    theme.success
                 } else if s.starts_with('-') {
-                    RED
+                    theme.danger
                 } else if s.starts_with("@@") {
-                    CODE
+                    theme.code
                 } else {
-                    TEXT
+                    theme.text
                 };
                 Line::from(display_text(s).replace('\t', "    ")).fg(color)
             })
@@ -222,34 +225,68 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
         (
             title,
             lines,
-            keys(&[("y", "allow once"), ("n", "deny"), ("esc", "stop")]),
+            keys(
+                &theme,
+                &[("y", "allow once"), ("n", "deny"), ("esc", "stop")],
+            ),
         )
     } else {
         let lines = vec![
-            Line::from("Conversation").fg(MINT).bold(),
-            keys(&[("/new", "start fresh"), ("/resume", "last saved chat")]),
-            keys(&[
-                ("/provider NAME", "switch service"),
-                ("/model NAME", "change model"),
-            ]),
-            keys(&[("/connect [NAME]", "save an API key"), ("/quit", "exit")]),
-            keys(&[("tab", "Build / Plan"), ("esc", "cancel request")]),
+            Line::from("Conversation").fg(theme.success).bold(),
+            keys(
+                &theme,
+                &[("/new", "start fresh"), ("/resume", "last saved chat")],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/provider NAME", "switch service"),
+                    ("/model NAME", "change model"),
+                ],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/connect [NAME]", "save an API key"),
+                    ("/theme NAME", "change theme"),
+                ],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/quit", "exit"),
+                    ("tab", "Build / Plan"),
+                    ("esc", "cancel request"),
+                ],
+            ),
             Line::default(),
-            Line::from("Editing").fg(MINT).bold(),
-            keys(&[("enter", "send"), ("ctrl+j", "newline"), ("↑ ↓", "history")]),
-            keys(&[
-                ("ctrl+a / e", "line start / end"),
-                ("ctrl+u / k", "erase to start / end"),
-            ]),
-            keys(&[("pgup / pgdn", "scroll"), ("ctrl+home / end", "jump")]),
-            keys(&[("ctrl+c", "clear input or exit")]),
-            keys(&[
-                ("↑ ↓", "picker"),
-                ("enter / tab", "complete"),
-                ("esc", "close picker"),
-            ]),
+            Line::from("Editing").fg(theme.success).bold(),
+            keys(
+                &theme,
+                &[("enter", "send"), ("ctrl+j", "newline"), ("↑ ↓", "history")],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("ctrl+a / e", "line start / end"),
+                    ("ctrl+u / k", "erase to start / end"),
+                ],
+            ),
+            keys(
+                &theme,
+                &[("pgup / pgdn", "scroll"), ("ctrl+home / end", "jump")],
+            ),
+            keys(&theme, &[("ctrl+c", "clear input or exit")]),
+            keys(
+                &theme,
+                &[
+                    ("↑ ↓", "picker"),
+                    ("enter / tab", "complete"),
+                    ("esc", "close picker"),
+                ],
+            ),
             Line::default(),
-            Line::from("Connection").fg(MINT).bold(),
+            Line::from("Connection").fg(theme.success).bold(),
             Line::from(
                 "Use /provider gemini, openrouter, openai or custom. /connect saves a key in auth.json. Before launch set GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or CAT_BASE_URL.",
             ),
@@ -258,12 +295,16 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
                 "Plan only reads project files. Build asks before each change or command. Approved commands run with your account's access.",
             ),
         ];
-        ("cat   /   Help".into(), lines, keys(&[("esc", "close")]))
+        (
+            "cat   /   Help".into(),
+            lines,
+            keys(&theme, &[("esc", "close")]),
+        )
     };
-    f.render_widget(Line::from(title).bold().fg(GOLD), row(rect, 0));
+    f.render_widget(Line::from(title).bold().fg(theme.accent), row(rect, 0));
     viewport(f, area, lines, &mut app.scroll, false);
     f.render_widget(
-        keys(&[("pgup / pgdn", "scroll")]),
+        keys(&theme, &[("pgup / pgdn", "scroll")]),
         row(rect, rect.height - 2),
     );
     f.render_widget(legend, row(rect, rect.height - 1));
@@ -275,6 +316,7 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     if app.job.is_some() {
         return;
     }
+    let theme = app.theme;
     let width = area.width.min(72);
     let x = area.x + (area.width - width) / 2;
     let height = 5.min(area.height);
@@ -292,9 +334,9 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(GOLD))
-            .style(Style::default().bg(PANEL))
-            .title(title.fg(GOLD)),
+            .border_style(Style::default().fg(theme.accent))
+            .style(Style::default().bg(theme.panel))
+            .title(title.fg(theme.accent)),
         rect,
     );
     let inner = Rect::new(
@@ -305,24 +347,27 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     );
     if keys.invalid {
         f.render_widget(
-            Line::from("Enter a key without spaces").fg(RED),
+            Line::from("Enter a key without spaces").fg(theme.danger),
             row(inner, 0),
         );
     } else {
         f.render_widget(
-            Line::from(format!("{} key · {}", service.name(), service.key_name())).fg(GOLD),
+            Line::from(format!("{} key · {}", service.name(), service.key_name())).fg(theme.accent),
             row(inner, 0),
         );
     }
     let masked = "•".repeat(keys.len().min(inner.width.saturating_sub(1) as usize));
     if masked.is_empty() {
-        f.render_widget(Line::from("Paste or type key").fg(MUTED), row(inner, 1));
+        f.render_widget(
+            Line::from("Paste or type key").fg(theme.muted),
+            row(inner, 1),
+        );
     } else {
-        f.render_widget(Line::from(masked.clone()).fg(TEXT), row(inner, 1));
+        f.render_widget(Line::from(masked.clone()).fg(theme.text), row(inner, 1));
     }
     if inner.height >= 3 {
         f.render_widget(
-            Line::from("enter save · esc cancel · paste works").fg(MUTED),
+            Line::from("enter save · esc cancel · paste works").fg(theme.muted),
             row(inner, 2),
         );
     }
@@ -335,6 +380,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     if app.job.is_some() || app.key_input.is_some() {
         return;
     }
+    let theme = app.theme;
     let max_height = prompt_y.saturating_sub(area.y).saturating_sub(1);
     if max_height < 3 || area.width < 24 {
         return;
@@ -352,6 +398,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let title = match picker.menu {
         Menu::Commands => " Commands ".to_owned(),
         Menu::Providers => " Providers ".to_owned(),
+        Menu::Themes => " Themes ".to_owned(),
         Menu::Models => {
             let count = picker
                 .items
@@ -374,9 +421,9 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(MUTED))
-            .style(Style::default().bg(PANEL))
-            .title(title.fg(MUTED)),
+            .border_style(Style::default().fg(theme.muted))
+            .style(Style::default().bg(theme.panel))
+            .title(title.fg(theme.muted)),
         rect,
     );
     let inner = Rect::new(
@@ -389,11 +436,11 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let avail = inner.width as usize;
     if modal {
         let line = if picker.query.is_empty() {
-            Line::from(" Search: type to filter models").fg(MUTED)
+            Line::from(" Search: type to filter models").fg(theme.muted)
         } else {
             Line::from(vec![
-                Span::styled(" Search: ", Style::default().fg(MUTED)),
-                Span::styled(display_text(&picker.query), Style::default().fg(TEXT)),
+                Span::styled(" Search: ", Style::default().fg(theme.muted)),
+                Span::styled(display_text(&picker.query), Style::default().fg(theme.text)),
             ])
         };
         f.render_widget(line, row(inner, 0));
@@ -408,7 +455,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
             } else {
                 " No matches"
             };
-            f.render_widget(Line::from(message).fg(MUTED), row(inner, search_rows));
+            f.render_widget(Line::from(message).fg(theme.muted), row(inner, search_rows));
         }
     } else if list_height > 0 {
         let start = picker
@@ -426,21 +473,21 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
                 if selected {
                     Style::default()
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(theme.text)
                 },
             )];
             if !detail.is_empty() && used + detail.width() + 2 <= avail {
                 spans.push(Span::raw(" ".repeat(avail - used - detail.width() - 1)));
                 spans.push(Span::styled(
                     detail.to_owned(),
-                    Style::default().fg(if selected { BG } else { MUTED }),
+                    Style::default().fg(if selected { theme.bg } else { theme.muted }),
                 ));
                 spans.push(Span::raw(" "));
             } else if used < avail {
                 spans.push(Span::raw(" ".repeat(avail - used)));
             }
             let style = if selected {
-                Style::default().bg(GOLD).fg(BG).bold()
+                Style::default().bg(theme.accent).fg(theme.bg).bold()
             } else {
                 Style::default()
             };
@@ -452,7 +499,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     }
     if failed {
         f.render_widget(
-            Line::from(" Could not list models · type an ID").fg(RED),
+            Line::from(" Could not list models · type an ID").fg(theme.danger),
             row(inner, search_rows + list_height as u16),
         );
     }
@@ -465,12 +512,17 @@ fn toast(f: &mut Frame, area: Rect, app: &App) {
     if area.width < 28 || area.height < 5 {
         return;
     }
+    let theme = app.theme;
     let width = area.width.min(64);
     let paragraph = Paragraph::new(display_text(message)).wrap(Wrap { trim: true });
     let text_height = paragraph.line_count(width.saturating_sub(4)) as u16;
     let height = text_height.clamp(1, area.height.saturating_sub(2)) + 2;
     let rect = Rect::new(area.x + area.width - width, area.y, width, height);
-    let color = if app.notice_error { RED } else { GOLD };
+    let color = if app.notice_error {
+        theme.danger
+    } else {
+        theme.accent
+    };
     let title = if app.notice_error {
         " Error "
     } else {
@@ -482,7 +534,7 @@ fn toast(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(color))
-            .style(Style::default().bg(PANEL))
+            .style(Style::default().bg(theme.panel))
             .title(title.fg(color).bold()),
         rect,
     );
@@ -492,13 +544,17 @@ fn toast(f: &mut Frame, area: Rect, app: &App) {
         rect.width.saturating_sub(4),
         rect.height.saturating_sub(2),
     );
-    f.render_widget(paragraph.style(Style::default().fg(TEXT).bg(PANEL)), inner);
+    f.render_widget(
+        paragraph.style(Style::default().fg(theme.text).bg(theme.panel)),
+        inner,
+    );
 }
 
 pub(super) fn draw(f: &mut Frame, app: &mut App) {
     app.expire_notice();
+    let theme = app.theme;
     let screen = f.area();
-    f.render_widget(Block::default().fg(TEXT).bg(BG), screen);
+    f.render_widget(Block::default().fg(theme.text).bg(theme.bg), screen);
     if screen.width < 32 || screen.height < 10 {
         app.review_visible = false;
         f.render_widget(
@@ -530,7 +586,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     });
     let notice = note.as_deref().map(|s| {
         Paragraph::new(display_text(s))
-            .fg(GOLD)
+            .fg(theme.accent)
             .wrap(Wrap { trim: true })
     });
     let note_height = notice
@@ -545,7 +601,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         let top = if show_logo { 5 } else { 0 };
         let start = area.y + area.height.saturating_sub(top + height + 2 + note_height) / 2;
         if show_logo {
-            logo(f, Rect { y: start, ..area });
+            logo(f, Rect { y: start, ..area }, &theme);
         }
         location(f, row(main, main.height - 1), app, true);
         start + top
@@ -554,20 +610,20 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         let body = Rect::new(area.x, area.y + 2, area.width, y.saturating_sub(area.y + 2));
         let mut lines = Vec::new();
         for turn in &app.session.turns {
-            transcript(&mut lines, turn);
+            transcript(&mut lines, turn, &theme);
         }
         if let Some(job) = &app.job {
-            transcript(&mut lines, &job.turn);
+            transcript(&mut lines, &job.turn, &theme);
         }
         if let Some(turn) = &app.interrupted {
-            transcript(&mut lines, turn);
-            lines.push(Line::from("Interrupted · not saved").fg(MUTED));
+            transcript(&mut lines, turn, &theme);
+            lines.push(Line::from("Interrupted · not saved").fg(theme.muted));
         }
         app.page = body.height.saturating_sub(1).max(1);
         viewport(f, body, lines, &mut app.scroll, true);
         location(f, row(area, 0), app, false);
         f.render_widget(
-            Line::from("\u{2500}".repeat(area.width as usize)).fg(BORDER),
+            Line::from("\u{2500}".repeat(area.width as usize)).fg(theme.border),
             row(area, 1),
         );
         y
@@ -576,30 +632,39 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     picker_popup(f, area, y, app);
     composer(f, prompt, app, input);
     let hints = if app.job.is_some() {
-        keys(&[("esc", "stop"), ("pgup", "scroll")])
+        keys(&theme, &[("esc", "stop"), ("pgup", "scroll")])
     } else if app.key_input.is_some() {
-        keys(&[("enter", "save"), ("esc", "cancel")])
+        keys(&theme, &[("enter", "save"), ("esc", "cancel")])
     } else if app
         .picker
         .as_ref()
         .is_some_and(|picker| picker.menu == Menu::Models)
     {
-        keys(&[
-            ("↑↓", "scroll"),
-            ("enter", "select"),
-            ("esc", "keep current"),
-        ])
+        keys(
+            &theme,
+            &[
+                ("↑↓", "scroll"),
+                ("enter", "select"),
+                ("esc", "keep current"),
+            ],
+        )
     } else if app.picker.is_some() {
-        keys(&[("↑↓", "select"), ("enter", "complete"), ("esc", "close")])
+        keys(
+            &theme,
+            &[("↑↓", "select"), ("enter", "complete"), ("esc", "close")],
+        )
     } else if area.width < 52 {
-        keys(&[("enter", "send"), ("tab", "mode"), ("/help", "")])
+        keys(&theme, &[("enter", "send"), ("tab", "mode"), ("/help", "")])
     } else {
-        keys(&[
-            ("enter", "send"),
-            ("ctrl+j", "newline"),
-            ("tab", "mode"),
-            ("/help", "commands"),
-        ])
+        keys(
+            &theme,
+            &[
+                ("enter", "send"),
+                ("ctrl+j", "newline"),
+                ("tab", "mode"),
+                ("/help", "commands"),
+            ],
+        )
     };
     f.render_widget(hints, row(prompt, height));
     if let Some(p) = notice {

@@ -2,6 +2,7 @@ mod agent;
 mod provider;
 mod session;
 mod shell;
+mod theme;
 mod tools;
 mod ui;
 mod workspace;
@@ -28,7 +29,7 @@ use workspace::Workspace;
     version,
     about = "A terminal coding assistant. Launch without arguments to open the TUI.",
     subcommand_precedence_over_arg = true,
-    after_help = "Type / in the TUI to pick a provider or model, or /connect to save an API key.\nSet GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or configure CAT_BASE_URL.\nUse cat run --help for one-shot prompts."
+    after_help = "Type / in the TUI to pick a provider, model or theme, or /connect to save an API key.\nSet GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or configure CAT_BASE_URL.\nUse cat run --help for one-shot prompts."
 )]
 struct Args {
     /// Working directory for this project
@@ -46,6 +47,10 @@ struct Args {
     /// Model name (overrides CAT_MODEL)
     #[arg(short, long, global = true)]
     model: Option<String>,
+
+    /// Color theme (overrides CAT_THEME)
+    #[arg(long, global = true, value_name = "NAME")]
+    theme: Option<String>,
 
     /// Build asks before edits and commands. Plan only reads.
     #[arg(long, global = true, value_enum)]
@@ -106,6 +111,8 @@ async fn main() -> ExitCode {
 }
 
 async fn start(args: Args) -> Result<()> {
+    let theme_store = theme::ThemeStore::discover();
+    let theme = theme::resolve(args.theme.as_deref(), theme_store.as_ref())?;
     let workspace = Workspace::open(args.project.as_deref().unwrap_or(Path::new(".")))?;
     let store = if args.no_save {
         None
@@ -155,7 +162,7 @@ async fn start(args: Args) -> Result<()> {
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The TUI needs a terminal. For scripts or piped input, use cat run."
     );
-    ui::open(agent, session, store, args.prompt).await
+    ui::open(agent, session, store, args.prompt, theme, theme_store).await
 }
 
 async fn run(
@@ -243,6 +250,8 @@ mod tests {
         let cli = Args::parse_from(["cat", "run", "--provider", "google", "-m", "demo", "hello"]);
         assert_eq!(cli.provider, Some(Service::Gemini));
         assert_eq!(cli.model.as_deref(), Some("demo"));
+        let cli = Args::parse_from(["cat", "run", "--theme", "nord", "hello"]);
+        assert_eq!(cli.theme.as_deref(), Some("nord"));
     }
 
     #[test]

@@ -5,11 +5,15 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::future::BoxFuture;
 
 use super::App;
-use crate::provider::{Model, Provider, Service, valid_model};
+use crate::{
+    provider::{Model, Provider, Service, valid_model},
+    theme::Theme,
+};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/provider", "Gemini, OpenRouter, OpenAI or custom"),
     ("/model", "Choose a model for this provider"),
+    ("/theme", "Switch the color theme"),
     ("/connect", "Save an API key for the current provider"),
     ("/new", "Start a new conversation"),
     ("/resume", "Open the last saved conversation"),
@@ -24,6 +28,7 @@ pub(super) enum Menu {
     Commands,
     Providers,
     Models,
+    Themes,
 }
 
 impl Menu {
@@ -35,6 +40,9 @@ impl Menu {
         match input.split_once(' ') {
             Some((name, query)) if name.eq_ignore_ascii_case("provider") => {
                 Some((Self::Providers, query.trim()))
+            }
+            Some((name, query)) if name.eq_ignore_ascii_case("theme") => {
+                Some((Self::Themes, query.trim()))
             }
             Some(_) => None,
             None => Some((Self::Commands, input)),
@@ -118,7 +126,7 @@ impl Picker {
         picker
     }
 
-    fn refresh(&mut self, query: &str, provider: &Provider, saved: &[Provider]) {
+    fn refresh(&mut self, query: &str, provider: &Provider, saved: &[Provider], theme: Theme) {
         self.selected = 0;
         self.items.clear();
         let lower = query.to_ascii_lowercase();
@@ -161,6 +169,21 @@ impl Picker {
                 }
             }
             Menu::Models => self.filter_models(provider),
+            Menu::Themes => {
+                for option in Theme::ALL {
+                    if !option.name.contains(&lower) {
+                        continue;
+                    }
+                    self.items.push(Item {
+                        label: option.name.into(),
+                        detail: if *option == theme {
+                            "Current".into()
+                        } else {
+                            String::new()
+                        },
+                    });
+                }
+            }
         }
     }
 
@@ -220,12 +243,13 @@ impl Picker {
     fn completion(&self) -> Option<String> {
         let label = &self.items.get(self.selected)?.label;
         Some(match self.menu {
-            Menu::Commands if matches!(label.as_str(), "/model" | "/provider") => {
+            Menu::Commands if matches!(label.as_str(), "/model" | "/provider" | "/theme") => {
                 format!("{label} ")
             }
             Menu::Commands => label.clone(),
             Menu::Providers => format!("/provider {}", label.to_ascii_lowercase()),
             Menu::Models => label.clone(),
+            Menu::Themes => format!("/theme {}", label),
         })
     }
 
@@ -310,7 +334,12 @@ impl App {
             self.picker = Some(Picker::new(menu, &self.agent.provider));
         }
         if let Some(picker) = &mut self.picker {
-            picker.refresh(query, &self.agent.provider, &self.saved_providers);
+            picker.refresh(
+                query,
+                &self.agent.provider,
+                &self.saved_providers,
+                self.theme,
+            );
         }
     }
 

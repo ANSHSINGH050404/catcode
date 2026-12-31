@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 use directories::ProjectDirs;
 
 use agent::{Agent, Mode, Update};
@@ -101,7 +101,17 @@ fn data_dir() -> Option<PathBuf> {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
-    match start(Args::parse()).await {
+    let args = Args::parse();
+    // Clap validates each command's conflicts before propagating global flags.
+    if args.resume && args.no_save {
+        Args::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--continue' cannot be used with '--no-save'",
+            )
+            .exit();
+    }
+    match start(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("cat: {}", display_text(&format!("{err:#}")));

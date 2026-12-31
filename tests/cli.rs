@@ -378,3 +378,21 @@ fn reports_refusals_separately_from_empty_answers() {
     }
     server.join().unwrap();
 }
+
+#[test]
+fn conflicting_session_flags_always_report_usage_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        ["run", "-c", "--no-save", "test"],
+        ["-c", "run", "--no-save", "test"],
+        ["--no-save", "run", "-c", "test"],
+    ] {
+        let output = cat(tmp.path()).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("--no-save") && err.contains("--continue"),
+            "{err}"
+        );
+    }
+}

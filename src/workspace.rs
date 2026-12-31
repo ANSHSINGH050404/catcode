@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use globset::Glob;
+use globset::GlobBuilder;
 use ignore::WalkBuilder;
 use regex::Regex;
 use similar::TextDiff;
@@ -163,7 +163,12 @@ impl Workspace {
     pub fn search(&self, dir: &str, pattern: &str, query: Option<&str>) -> Result<String> {
         let base = self.resolve(dir)?;
         ensure!(base.is_dir(), "Expected a project directory");
-        let glob = Glob::new(pattern)?.compile_matcher();
+        // Bare patterns search recursively. Once the pattern names a
+        // directory, require ** to cross further path separators.
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(pattern.contains('/'))
+            .build()?
+            .compile_matcher();
         let regex = query.map(Regex::new).transpose()?;
         // Walk only the ancestors of the requested directory and its subtree.
         // This loads nested ignore rules without consulting parents of the project.

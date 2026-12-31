@@ -208,3 +208,22 @@ fn grep_shows_the_match_even_at_the_end_of_a_long_unicode_line() -> Result<()> {
     assert!(result.len() < 2050);
     Ok(())
 }
+
+#[test]
+fn path_globs_distinguish_direct_children_from_recursive_matches() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let ws = Workspace::open(project.path())?;
+    fs::create_dir_all(ws.root.join("src/nested"))?;
+    for file in ["src/parent.rs", "src/nested/child.rs"] {
+        fs::write(ws.root.join(file), "marker")?;
+    }
+    assert_eq!(ws.search(".", "src/*.rs", None)?, "src/parent.rs");
+    assert_eq!(
+        ws.search(".", "src/*.rs", Some("marker"))?,
+        "src/parent.rs:1: marker"
+    );
+    let recursive = ws.search(".", "src/**/*.rs", None)?;
+    assert!(recursive.contains("src/nested/child.rs") && recursive.contains("src/parent.rs"));
+    assert_eq!(ws.search(".", "*.rs", None)?, recursive);
+    Ok(())
+}

@@ -28,13 +28,13 @@ pub fn schemas(mode: Mode) -> Vec<Value> {
         ),
         function(
             "glob",
-            "Find files by glob, e.g. **/*.rs. Optional path selects a subdirectory.",
+            "Find files by glob. Bare patterns search recursively. Use src/*.rs for direct children or src/**/*.rs for descendants. Optional path selects a subdirectory.",
             json!({"pattern":string,"path":string}),
             &["pattern"],
         ),
         function(
             "grep",
-            "Search text by regular expression. Optional include is a glob, path a subdirectory.",
+            "Search text by regular expression. Optional include is a glob (src/*.rs for direct children, src/**/*.rs for descendants), path a subdirectory.",
             json!({"pattern":string,"include":string,"path":string}),
             &["pattern"],
         ),

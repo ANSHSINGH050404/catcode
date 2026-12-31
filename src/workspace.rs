@@ -246,16 +246,16 @@ impl Workspace {
                 .as_deref()
                 .context("File not found. Use write to create it.")?;
             ensure!(!old.is_empty(), "oldString cannot be empty");
-            let crlf = contents.contains("\r\n");
-            let normalize = |s: &str| {
-                if crlf {
-                    s.replace("\r\n", "\n").replace('\n', "\r\n")
-                } else {
-                    s.to_owned()
-                }
+            // Try the literal selection first. Normalizing the whole file's
+            // newline convention can change which occurrence is selected.
+            let as_crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+            let (old, start) = if let Some(start) = contents.find(old) {
+                (old.to_owned(), start)
+            } else {
+                let normalized = as_crlf(old);
+                let start = contents.find(&normalized).context("oldString not found")?;
+                (normalized, start)
             };
-            let old = normalize(old);
-            let start = contents.find(&old).context("oldString not found")?;
             // A second occurrence may overlap the first, as in "aa" in "aaa".
             ensure!(
                 all || contents.rfind(&old) == Some(start),
@@ -266,7 +266,17 @@ impl Workspace {
             } else {
                 1
             };
-            let replacement = normalize(new);
+            let local = &contents[start..];
+            let crlf = local
+                .split_once('\n')
+                .map(|(line, _)| line.ends_with('\r'))
+                .or_else(|| {
+                    contents[..start]
+                        .rsplit_once('\n')
+                        .map(|(prev, _)| prev.ends_with('\r'))
+                })
+                .unwrap_or(false);
+            let replacement = if crlf { as_crlf(new) } else { new.to_owned() };
             let size = contents.len() - count * old.len();
             ensure!(
                 replacement.len() <= (MAX_FILE - size) / count,

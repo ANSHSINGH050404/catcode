@@ -136,3 +136,19 @@ fn links_do_not_escape_project_or_redirect_pending_write() -> Result<()> {
     assert_eq!(ws.search(".", "**", Some("secret"))?, "No files found");
     Ok(())
 }
+
+#[test]
+fn exact_edits_preserve_local_newlines_in_mixed_files() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let mut ws = Workspace::open(project.path())?;
+    let path = ws.root.join("sample");
+    fs::write(&path, "first\r\nsecond\nthird\n")?;
+    ws.read("sample", 0, 10)?;
+    let change = ws.change("sample", Some(("second\nthird", false)), "2\n3")?;
+    ws.apply(change)?;
+    assert_eq!(fs::read_to_string(&path)?, "first\r\n2\n3\n");
+    let change = ws.change("sample", Some(("first\r\n2\n3", false)), "a\nb")?;
+    ws.apply(change)?;
+    assert_eq!(fs::read_to_string(&path)?, "a\r\nb\n");
+    Ok(())
+}

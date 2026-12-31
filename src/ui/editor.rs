@@ -21,8 +21,13 @@ pub struct Rows<'a> {
     pub y: usize,
 }
 
+fn editor_text(input: &str) -> String {
+    display_text(&input.replace("\r\n", "\n").replace('\r', "\n")).replace('\t', "    ")
+}
+
 impl Editor {
     pub fn remember(&mut self, value: String) {
+        let value = editor_text(&value);
         if self.history.last() != Some(&value) {
             self.history.push(value);
             if self.history.len() > 50 {
@@ -39,8 +44,7 @@ impl Editor {
     }
 
     pub fn insert(&mut self, input: &str) {
-        let text =
-            display_text(&input.replace("\r\n", "\n").replace('\r', "\n")).replace('\t', "    ");
+        let text = editor_text(input);
         self.text.insert_str(self.cursor, &text);
         self.cursor += text.len();
         self.position = None;
@@ -215,6 +219,16 @@ mod tests {
         e.key(key(KeyCode::End));
         let r = e.rows(4);
         assert_eq!((r.x, r.y), (0, 1));
+    }
+
+    #[test]
+    fn recalled_cli_prompts_use_the_same_line_boundaries_as_pastes() {
+        let mut e = Editor::default();
+        e.remember("first\r\nsecond\r\n".into());
+        e.key(key(KeyCode::Up));
+        assert_eq!(e.rows(40).lines, ["first", "second", ""]);
+        e.key(key(KeyCode::Up));
+        assert_eq!(e.rows(40).y, 1);
     }
 
     #[test]

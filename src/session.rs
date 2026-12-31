@@ -97,7 +97,7 @@ impl Store {
         Ok(Self::at(root, &dir))
     }
 
-    fn at(root: &Path, dir: &Path) -> Self {
+    pub(crate) fn at(root: &Path, dir: &Path) -> Self {
         let mut hash = DefaultHasher::new();
         root.hash(&mut hash);
         let path = dir

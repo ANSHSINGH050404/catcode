@@ -134,6 +134,14 @@ struct App {
     animation_frame: u128,
 }
 
+fn prompt_history(session: &Session) -> Editor {
+    let mut editor = Editor::default();
+    for turn in &session.turns {
+        editor.remember(turn.prompt.clone());
+    }
+    editor
+}
+
 impl App {
     fn new(
         agent: Agent,
@@ -142,10 +150,7 @@ impl App {
         theme: Theme,
         theme_store: Option<ThemeStore>,
     ) -> Self {
-        let mut editor = Editor::default();
-        for turn in &session.turns {
-            editor.remember(turn.prompt.clone());
-        }
+        let editor = prompt_history(&session);
         Self {
             agent,
             session,
@@ -243,9 +248,7 @@ impl App {
                         Ok(session) => {
                             self.session = session;
                             self.interrupted = None;
-                            for turn in &self.session.turns {
-                                self.editor.remember(turn.prompt.clone());
-                            }
+                            self.editor = prompt_history(&self.session);
                         }
                         Err(e) => self.notify_error(e.to_string()),
                     }

@@ -804,3 +804,24 @@ fn narrow_layout_keeps_complete_shortcuts_and_key_names() -> Result<()> {
     assert!(draw(&mut app, 32, 24)?.0.contains("OPENROUTER_API_KEY"));
     Ok(())
 }
+
+#[test]
+fn resuming_twice_does_not_duplicate_prompt_history() -> Result<()> {
+    let mut app = app()?;
+    let data = tempfile::tempdir()?;
+    let store = Store::at(&app.agent.workspace.root, data.path());
+    for prompt in ["one", "two"] {
+        app.session.finish(Turn::new(prompt.into()));
+    }
+    store.save(&app.session)?;
+    app.store = Some(store);
+    for _ in 0..2 {
+        app.fill("/resume");
+        app.key(press(KeyCode::Enter));
+    }
+    for prompt in ["two", "one", "one"] {
+        app.key(press(KeyCode::Up));
+        assert_eq!(app.editor.text, prompt);
+    }
+    Ok(())
+}

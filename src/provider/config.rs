@@ -75,12 +75,15 @@ impl Service {
         }
     }
 
-    pub fn configured(self) -> bool {
-        if self == Self::Custom {
-            setting("CAT_BASE_URL").is_some()
-        } else {
-            self.key(&setting).is_some()
-        }
+    pub(super) fn configured_with(
+        self,
+        get: impl Fn(&str) -> Option<String>,
+        stored: impl Fn(Service, &Url) -> Option<String>,
+    ) -> bool {
+        let Ok(base) = base_url(self, &get) else {
+            return false;
+        };
+        self == Self::Custom || self.key(&get).is_some() || stored(self, &base).is_some()
     }
 }
 

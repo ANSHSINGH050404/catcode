@@ -126,11 +126,9 @@ impl Provider {
     }
 
     pub fn service_configured(&self, service: Service) -> bool {
-        service.configured()
-            || self
-                .auth
-                .as_ref()
-                .is_some_and(|auth| auth.configured(service))
+        service.configured_with(setting, |service, base| {
+            self.auth.as_ref()?.get(service, base)
+        })
     }
 
     fn authenticated(&self, request: RequestBuilder) -> Result<RequestBuilder> {
@@ -652,8 +650,12 @@ mod tests {
             auth.get(Service::Custom, &Url::parse("http://localhost:9999/v1/")?),
             None
         );
-        assert!(auth.configured(Service::OpenAI));
-        assert!(!auth.configured(Service::Custom));
+        let saved = |service, base: &Url| auth.get(service, base);
+        assert!(Service::OpenAI.configured_with(|_| None, saved));
+        assert!(!Service::Custom.configured_with(|_| None, saved));
+        let other_root =
+            |name: &str| (name == "OPENAI_BASE_URL").then(|| "http://localhost:9999/v1".into());
+        assert!(!Service::OpenAI.configured_with(other_root, saved));
 
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         assert_eq!(value["other"]["key"], "keep");
@@ -680,7 +682,9 @@ mod tests {
         let auth = AuthStore::at(tmp.path());
         let base = Url::parse("https://api.openai.com/v1/")?;
         assert_eq!(auth.get(Service::OpenAI, &base), None);
-        assert!(!auth.configured(Service::OpenAI));
+        assert!(
+            !Service::OpenAI.configured_with(|_| None, |service, base| auth.get(service, base))
+        );
         assert!(auth.set(Service::OpenAI, &base, "sk-new").is_err());
         assert_eq!(std::fs::read_to_string(&path)?, "not json");
         Ok(())

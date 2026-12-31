@@ -53,16 +53,6 @@ impl AuthStore {
         entry_key(entry).map(str::to_owned)
     }
 
-    pub fn configured(&self, service: Service) -> bool {
-        if service == Service::Custom {
-            return false;
-        }
-        self.entries()
-            .ok()
-            .and_then(|entries| entries.get(service.id()).and_then(entry_key).map(|_| ()))
-            .is_some()
-    }
-
     pub fn set(&self, service: Service, base: &Url, key: &str) -> Result<()> {
         ensure!(valid_key(key), "Enter a key without spaces");
         let mut entries = self.entries()?;

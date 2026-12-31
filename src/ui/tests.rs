@@ -825,3 +825,17 @@ fn resuming_twice_does_not_duplicate_prompt_history() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn markdown_keeps_nested_examples_and_only_closes_matching_fences() -> Result<()> {
+    let mut app = app()?;
+    let mut turn = Turn::new("example".into());
+    turn.push_text("~~~~markdown\n```rust\nfn main() {}\n```\n~~~\n~~~~text\n~~~~~  \n**after**");
+    app.session.finish(turn);
+    let screen = draw(&mut app, 80, 28)?.0;
+    for literal in ["│ ```rust", "│ fn main() {}", "│ ~~~", "│ ~~~~text"] {
+        assert!(screen.contains(literal), "{screen}");
+    }
+    assert!(screen.contains("after") && !screen.contains("**after**"));
+    Ok(())
+}

@@ -244,6 +244,7 @@ const SQL: Syntax = Syntax {
 };
 
 struct CodeBlock {
+    fence: String,
     syntax: Option<&'static Syntax>,
     block_comment: bool,
 }
@@ -255,7 +256,9 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) 
     for raw in text.lines() {
         if let Some(block) = code.as_mut() {
             let line = raw.replace('\t', "    ");
-            if fence(&line).is_some() {
+            if let Some((marker, "")) = fence(&line)
+                && marker.starts_with(&block.fence)
+            {
                 lines.push(code_footer(theme));
                 code = None;
             } else {
@@ -273,9 +276,10 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) 
             last_blank = false;
             continue;
         }
-        if let Some(lang) = fence(&expanded) {
+        if let Some((marker, lang)) = fence(&expanded) {
             lines.push(code_top(lang, theme));
             code = Some(CodeBlock {
+                fence: marker.to_owned(),
                 syntax: syntax_for(lang),
                 block_comment: false,
             });
@@ -353,16 +357,18 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) 
     }
 }
 
-fn fence(line: &str) -> Option<&str> {
+fn fence(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
-    for marker in ["```", "~~~"] {
-        if let Some(rest) = trimmed.strip_prefix(marker) {
-            let marker_char = marker.as_bytes()[0] as char;
-            let rest = rest.trim_start_matches(marker_char);
-            return Some(rest.split_whitespace().next().unwrap_or(""));
-        }
+    let marker = trimmed.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
     }
-    None
+    let len = trimmed.bytes().take_while(|b| b == marker).count();
+    if len < 3 {
+        return None;
+    }
+    let (run, rest) = trimmed.split_at(len);
+    Some((run, rest.split_whitespace().next().unwrap_or("")))
 }
 
 fn is_rule(line: &str) -> bool {

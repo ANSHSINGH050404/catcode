@@ -15,7 +15,7 @@ use crate::agent::Update;
 
 use auth::AuthStore;
 use config::{Config, setting};
-pub use config::{Service, valid_model};
+pub use config::{MAX_MODEL_BYTES, Service, valid_model};
 
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 

@@ -98,9 +98,11 @@ pub(super) fn setting(name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub const MAX_MODEL_BYTES: usize = 512;
+
 pub fn valid_model(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 512
+        && id.len() <= MAX_MODEL_BYTES
         && !id.contains(char::is_whitespace)
         && !id.contains(char::is_control)
 }

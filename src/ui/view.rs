@@ -515,8 +515,9 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
             ])
         };
         f.render_widget(line, row(inner, 0));
-        let cursor_x = (inner.x + 9 + display_text(&picker.query).width() as u16)
-            .min(inner.right().saturating_sub(1));
+        let offset =
+            (9 + display_text(&picker.query).width()).min(inner.width.saturating_sub(1) as usize);
+        let cursor_x = inner.x + offset as u16;
         f.set_cursor_position((cursor_x, inner.y));
     }
     if picker.items.is_empty() {

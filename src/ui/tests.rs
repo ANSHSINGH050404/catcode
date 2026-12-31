@@ -719,3 +719,19 @@ fn model_paste_rejects_multiple_ids_and_accepts_trimmed_input() -> Result<()> {
     assert_eq!(app.agent.provider.model, "first-id");
     Ok(())
 }
+
+#[test]
+fn model_search_bounds_pasted_and_typed_input_in_bytes() -> Result<()> {
+    let mut app = app()?;
+    app.open_model_picker();
+    app.paste(&"x".repeat(65_530));
+    let (screen, pos) = draw(&mut app, 80, 24)?;
+    assert!(pos.x < 80 && screen.contains("one valid model ID"));
+    assert!(app.picker.as_ref().unwrap().query.is_empty());
+    app.paste(&"x".repeat(511));
+    type_text(&mut app, "猫");
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.query.len(), 511);
+    assert!(picker.invalid_query);
+    Ok(())
+}

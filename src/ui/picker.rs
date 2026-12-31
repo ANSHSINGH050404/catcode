@@ -6,7 +6,7 @@ use futures_util::future::BoxFuture;
 
 use super::App;
 use crate::{
-    provider::{Model, Provider, Service, valid_model},
+    provider::{MAX_MODEL_BYTES, Model, Provider, Service, valid_model},
     theme::Theme,
 };
 
@@ -304,7 +304,7 @@ impl App {
                 && let Some(picker) = &mut self.picker
             {
                 picker.invalid_query =
-                    cleaned.contains(char::is_whitespace) || cleaned.contains(char::is_control);
+                    cleaned.len() > MAX_MODEL_BYTES - picker.query.len() || !valid_model(cleaned);
                 if !picker.invalid_query {
                     picker.query.push_str(cleaned);
                     self.refilter_models();
@@ -550,7 +550,10 @@ impl App {
                     return;
                 }
                 KeyCode::Char(c) if !ctrl && !alt && !c.is_control() && !c.is_whitespace() => {
-                    picker.invalid_query = false;
+                    picker.invalid_query = picker.query.len() + c.len_utf8() > MAX_MODEL_BYTES;
+                    if picker.invalid_query {
+                        return;
+                    }
                     picker.query.push(c);
                     changed = true;
                 }

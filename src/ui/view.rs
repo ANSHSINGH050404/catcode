@@ -191,13 +191,82 @@ fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn, theme: &Theme) {
     lines.push(Line::default());
 }
 
-fn viewport(f: &mut Frame, rect: Rect, lines: Vec<Line<'_>>, scroll: &mut u16, bottom: bool) {
-    let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
-    let total = paragraph.line_count(rect.width).min(u16::MAX as usize) as u16;
-    let max = total.saturating_sub(rect.height);
+// Paragraph takes a u16 scroll offset. Keep logical scroll positions wide
+// and give each widget only a bounded part of the document.
+fn viewport(f: &mut Frame, rect: Rect, lines: Vec<Line<'_>>, scroll: &mut usize, bottom: bool) {
+    let mut pages = Vec::new();
+    let mut page = Vec::new();
+    let mut size = 0;
+    let mut total = 0;
+    let mut finish = |rows| {
+        let paragraph = Paragraph::new(Text::from(rows)).wrap(Wrap { trim: false });
+        let height = paragraph.line_count(rect.width);
+        total += height;
+        pages.push((paragraph, height));
+    };
+    for line in lines {
+        // Each wrapped row consumes at least one byte, or one empty line.
+        let bytes = line
+            .spans
+            .iter()
+            .map(|s| s.content.len())
+            .sum::<usize>()
+            .max(1);
+        if size + bytes > u16::MAX as usize && !page.is_empty() {
+            finish(std::mem::take(&mut page));
+            size = 0;
+        }
+        if bytes <= u16::MAX as usize {
+            page.push(line);
+            size += bytes;
+            continue;
+        }
+
+        // One unbroken line can itself exceed the widget's scroll range.
+        // Split it at grapheme boundaries without losing styles or content.
+        let mut part = Line::default();
+        let mut count = 0;
+        for g in line.styled_graphemes(Style::default()) {
+            if count == u16::MAX {
+                finish(vec![std::mem::take(&mut part)]);
+                count = 0;
+            }
+            if let Some(last) = part.spans.last_mut().filter(|s| s.style == g.style) {
+                last.content.to_mut().push_str(g.symbol);
+            } else {
+                part.spans.push(Span::styled(g.symbol.to_owned(), g.style));
+            }
+            count += 1;
+        }
+        finish(vec![part]);
+    }
+    if !page.is_empty() {
+        finish(page);
+    }
+    let max = total.saturating_sub(rect.height as usize);
     *scroll = (*scroll).min(max);
-    let offset = if bottom { max - *scroll } else { *scroll };
-    f.render_widget(paragraph.scroll((offset, 0)), rect);
+    let mut offset = if bottom { max - *scroll } else { *scroll };
+    let mut area = rect;
+    for (paragraph, height) in pages {
+        if offset >= height {
+            offset -= height;
+            continue;
+        }
+        let visible = (height - offset).min(area.height as usize) as u16;
+        f.render_widget(
+            paragraph.scroll((offset as u16, 0)),
+            Rect {
+                height: visible,
+                ..area
+            },
+        );
+        area.y += visible;
+        area.height -= visible;
+        if area.height == 0 {
+            break;
+        }
+        offset = 0;
+    }
 }
 
 fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {

@@ -674,3 +674,34 @@ fn errors_show_as_a_top_right_toast_for_five_seconds() -> Result<()> {
     assert!(!app.notice_error);
     Ok(())
 }
+
+#[test]
+fn review_end_reaches_the_last_addition_beyond_u16_rows() -> Result<()> {
+    let mut app = app()?;
+    let (answer, _rx) = oneshot::channel();
+    app.update(Update::Review(Review {
+        label: "Write data.txt".into(),
+        preview: format!("+first\n{}+last", "+a\n".repeat(66_000)),
+        answer,
+    }));
+    app.key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+    assert!(draw(&mut app, 80, 24)?.0.contains("+last"));
+    assert!(app.scroll > u16::MAX as usize);
+    app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
+    assert!(draw(&mut app, 80, 24)?.0.contains("+first"));
+    Ok(())
+}
+
+#[test]
+fn a_single_long_wrapped_review_line_can_reach_its_tail() -> Result<()> {
+    let mut app = app()?;
+    let (answer, _rx) = oneshot::channel();
+    app.update(Update::Review(Review {
+        label: "Write data.txt".into(),
+        preview: format!("{} LAST", "x".repeat(1_900_000)),
+        answer,
+    }));
+    app.key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+    assert!(draw(&mut app, 32, 12)?.0.contains("LAST"));
+    Ok(())
+}

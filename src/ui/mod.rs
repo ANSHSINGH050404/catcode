@@ -128,7 +128,7 @@ struct App {
     notice: Option<String>,
     notice_error: bool,
     notice_until: Option<Instant>,
-    scroll: u16,
+    scroll: usize,
     page: u16,
     started: Instant,
     animation_frame: u128,
@@ -387,15 +387,15 @@ impl App {
         match key.code {
             KeyCode::PageUp | KeyCode::PageDown => {
                 if (key.code == KeyCode::PageUp) ^ overlay {
-                    self.scroll = self.scroll.saturating_add(self.page);
+                    self.scroll = self.scroll.saturating_add(self.page as usize);
                 } else {
-                    self.scroll = self.scroll.saturating_sub(self.page);
+                    self.scroll = self.scroll.saturating_sub(self.page as usize);
                 }
                 return false;
             }
             KeyCode::Home | KeyCode::End if ctrl => {
                 self.scroll = if (key.code == KeyCode::Home) ^ overlay {
-                    u16::MAX
+                    usize::MAX
                 } else {
                     0
                 };

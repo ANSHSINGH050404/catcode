@@ -152,3 +152,26 @@ fn exact_edits_preserve_local_newlines_in_mixed_files() -> Result<()> {
     assert_eq!(fs::read_to_string(&path)?, "a\r\nb\n");
     Ok(())
 }
+
+#[test]
+fn scoped_search_inherits_ignores_and_negations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::open(dir.path())?;
+    fs::create_dir_all(ws.root.join("src/sub"))?;
+    fs::write(ws.root.join(".gitignore"), "/src/sub/*.rs\n")?;
+    fs::write(ws.root.join("src/.gitignore"), "!sub/keep.rs\n")?;
+    for path in [
+        "src/sub/keep.rs",
+        "src/sub/generated.rs",
+        "src/other.rs",
+        "root.rs",
+    ] {
+        fs::write(ws.root.join(path), "marker")?;
+    }
+    assert_eq!(ws.search("src/sub", "*.rs", None)?, "src/sub/keep.rs");
+    assert_eq!(
+        ws.search("src/sub", "*.rs", Some("marker"))?,
+        "src/sub/keep.rs:1: marker"
+    );
+    Ok(())
+}

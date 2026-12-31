@@ -155,18 +155,24 @@ impl Workspace {
     }
 
     pub fn search(&self, dir: &str, pattern: &str, query: Option<&str>) -> Result<String> {
-        let base = self.resolve(dir)?;
+        let base = fs::canonicalize(self.resolve(dir)?)?;
         ensure!(base.is_dir(), "Expected a project directory");
         let glob = Glob::new(pattern)?.compile_matcher();
         let regex = query.map(Regex::new).transpose()?;
-        let walk = WalkBuilder::new(&base)
+        // Walk only the ancestors of the requested directory and its subtree.
+        // This loads nested ignore rules without consulting parents of the project.
+        let scope = base.clone();
+        let walk = WalkBuilder::new(&self.root)
             .follow_links(false)
             .hidden(false)
             .require_git(false)
             .parents(false)
             .git_global(false)
             .sort_by_file_name(|a, b| a.cmp(b))
-            .filter_entry(|entry| {
+            .filter_entry(move |entry| {
+                if !entry.path().starts_with(&scope) && !scope.starts_with(entry.path()) {
+                    return false;
+                }
                 entry.depth() == 0
                     || (permitted(&entry.file_name().to_string_lossy())
                         && !matches!(

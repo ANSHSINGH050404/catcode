@@ -320,3 +320,20 @@ fn missing_tool_calls_do_not_replace_the_last_session() {
     assert!(String::from_utf8_lossy(&incomplete.stderr).contains("Missing tool calls"));
     assert_eq!(requests[2].1["messages"][2]["content"], "original");
 }
+
+#[test]
+fn streamed_windows_newlines_can_cross_deltas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![stream(concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\\r\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\\nb\\r\\nc\\r\"}}]}\n\n",
+        "data: [DONE]\n\n"
+    ))]);
+    let output = cat(tmp.path())
+        .env("CAT_BASE_URL", base)
+        .args(["run", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(ok(output), "a\nb\nc�\n");
+    server.join().unwrap();
+}

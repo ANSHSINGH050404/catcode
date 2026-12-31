@@ -174,14 +174,27 @@ async fn run(
     let mut job = agent.start(session, prompt, files);
     let mut output = io::stdout();
     let mut line_open = false;
+    let mut pending_cr = false;
     loop {
         let update = tokio::select! {
             update = job.next() => update,
             _ = tokio::signal::ctrl_c() => bail!("Interrupted"),
         };
+        // A CRLF can span two deltas. Escape standalone carriage returns
+        // just like other controls, without corrupting Windows line endings.
+        if pending_cr && !matches!(&update, Update::Text(s) if s.starts_with('\n')) {
+            write!(output, "�")?;
+            line_open = true;
+        }
+        pending_cr = false;
         match update {
             Update::Text(text) => {
-                write!(output, "{}", display_text(&text))?;
+                pending_cr = text.ends_with('\r');
+                let text = text.strip_suffix('\r').unwrap_or(&text);
+                if text.is_empty() {
+                    continue;
+                }
+                write!(output, "{}", display_text(&text.replace("\r\n", "\n")))?;
                 output.flush()?;
                 line_open = !text.ends_with('\n');
             }

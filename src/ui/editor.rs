@@ -1,7 +1,7 @@
 use std::mem;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::UnicodeWidthStr;
 
 use crate::display_text;
@@ -47,7 +47,19 @@ impl Editor {
         let text = editor_text(input);
         self.text.insert_str(self.cursor, &text);
         self.cursor += text.len();
+        self.align_after_edit();
         self.position = None;
+    }
+
+    // Editing can join the characters on either side of the cursor into a
+    // single grapheme. Keep navigation and the row renderer in agreement.
+    fn align_after_edit(&mut self) {
+        let mut cursor = GraphemeCursor::new(self.cursor, self.text.len(), true);
+        if cursor.is_boundary(&self.text, 0) == Ok(false)
+            && let Ok(Some(end)) = cursor.next_boundary(&self.text, 0)
+        {
+            self.cursor = end;
+        }
     }
 
     fn previous(&self) -> usize {
@@ -127,10 +139,12 @@ impl Editor {
                 let previous = self.previous();
                 self.text.drain(previous..self.cursor);
                 self.cursor = previous;
+                self.align_after_edit();
                 self.position = None;
             }
             KeyCode::Delete => {
                 self.text.drain(self.cursor..self.next());
+                self.align_after_edit();
                 self.position = None;
             }
             KeyCode::Char('a') if ctrl => self.cursor = self.start(),
@@ -213,6 +227,22 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn inserting_a_joiner_and_removing_a_separator_realign_the_cursor() {
+        let mut e = Editor::default();
+        e.insert("abc👩💻");
+        e.key(key(KeyCode::Left));
+        e.insert("\u{200d}");
+        assert_eq!(e.rows(40).x, 5);
+        e.key(key(KeyCode::Backspace));
+        assert_eq!(e.text, "abc");
+        e.insert("a\n\u{301}");
+        e.key(key(KeyCode::Left));
+        e.key(key(KeyCode::Backspace));
+        assert_eq!(e.text, "abca\u{301}");
+        assert_eq!(e.cursor, e.text.len());
     }
 
     #[test]

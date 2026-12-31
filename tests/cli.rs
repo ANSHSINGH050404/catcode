@@ -294,3 +294,29 @@ fn explicit_provider_uses_its_own_key_and_base_url() {
     assert!(requests[0].0.contains("Bearer openai-secret"));
     assert_eq!(requests[0].1["model"], "test-model");
 }
+
+#[test]
+fn missing_tool_calls_do_not_replace_the_last_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![
+        json_response(json!({"choices":[{"message":{"content":"original"}}]})),
+        stream(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"I will read it\"},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        ),
+        json_response(json!({"choices":[{"message":{"content":"continued"}}]})),
+    ]);
+    let run = |args: &[&str]| {
+        cat(tmp.path())
+            .env("CAT_BASE_URL", &base)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    ok(run(&["run", "first"]));
+    let incomplete = run(&["run", "second"]);
+    ok(run(&["run", "-c", "next"]));
+    let requests = server.join().unwrap();
+    assert!(!incomplete.status.success());
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("Missing tool calls"));
+    assert_eq!(requests[2].1["messages"][2]["content"], "original");
+}

@@ -276,7 +276,10 @@ impl Provider {
                     reply.push(self.checked(packet)?, tx).await?;
                 }
             }
-            ensure!(done || reply.finished, "Stream ended before completion");
+            ensure!(
+                done || reply.finish_reason.is_some(),
+                "Stream ended before completion"
+            );
         }
         reply.validate()?;
         Ok(reply)
@@ -312,7 +315,7 @@ pub struct Reply {
     // the streamed transcript and saved session.
     extra_content: Value,
     reasoning_details: Vec<Value>,
-    finished: bool,
+    finish_reason: Option<String>,
 }
 
 impl Reply {
@@ -342,7 +345,7 @@ impl Reply {
                 matches!(reason, "stop" | "tool_calls"),
                 "Incomplete answer ({reason})"
             );
-            self.finished = true;
+            self.finish_reason = Some(reason.to_owned());
         }
         let data = choice.get("delta").unwrap_or(&choice["message"]);
         if !data["extra_content"].is_null() {
@@ -390,6 +393,10 @@ impl Reply {
     }
 
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.finish_reason.as_deref() != Some("tool_calls") || !self.calls.is_empty(),
+            "Missing tool calls in provider response"
+        );
         ensure!(
             !self.text.trim().is_empty() || !self.calls.is_empty(),
             "Model returned an empty response"

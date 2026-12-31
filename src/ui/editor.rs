@@ -137,11 +137,18 @@ impl Editor {
             KeyCode::Char('e') if ctrl => self.cursor = self.end(),
             KeyCode::Char('u') if ctrl => {
                 let start = self.start();
-                self.text.drain(start..self.cursor);
-                self.cursor = start;
+                if start != self.cursor {
+                    self.text.drain(start..self.cursor);
+                    self.cursor = start;
+                    self.position = None;
+                }
             }
             KeyCode::Char('k') if ctrl => {
-                self.text.drain(self.cursor..self.end());
+                let end = self.end();
+                if self.cursor != end {
+                    self.text.drain(self.cursor..end);
+                    self.position = None;
+                }
             }
             KeyCode::Char('j') if ctrl => self.insert("\n"),
             KeyCode::Enter
@@ -243,6 +250,23 @@ mod tests {
         e.key(key(KeyCode::Up));
         e.key(key(KeyCode::Up));
         assert_eq!(e.cursor, 2);
+    }
+
+    #[test]
+    fn line_deletions_detach_recalled_prompts_from_history() {
+        for (shortcut, expected) in [('k', "ab"), ('u', "c")] {
+            let mut e = Editor::default();
+            e.remember("abc".into());
+            e.insert("draft");
+            e.key(key(KeyCode::Up));
+            e.key(key(KeyCode::Left));
+            e.key(KeyEvent::new(
+                KeyCode::Char(shortcut),
+                KeyModifiers::CONTROL,
+            ));
+            e.key(key(KeyCode::Down));
+            assert_eq!(e.text, expected);
+        }
     }
 
     #[test]

@@ -202,7 +202,7 @@ impl App {
         if self.notice.is_none() {
             return false;
         }
-        if self.picker.is_some() || self.key_input.is_some() {
+        if self.picker.is_some() || self.key_input.is_some() || self.review.is_some() {
             // A dialog can cover the whole notification area. Start its
             // timeout when the user can actually see the notice.
             self.notice_until = None;
@@ -326,6 +326,7 @@ impl App {
 
     fn update(&mut self, update: Update) {
         match update {
+            Update::Notice(message) => self.notify(message),
             Update::Review(review) => {
                 self.review = Some(review);
                 self.review_visible = false;

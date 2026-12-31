@@ -208,6 +208,7 @@ async fn run(
                 output.flush()?;
                 line_open = !text.ends_with('\n');
             }
+            Update::Notice(message) => eprintln!("· {message}"),
             Update::Working(label) => {
                 if line_open {
                     writeln!(output)?;

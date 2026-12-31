@@ -75,7 +75,7 @@ git diff | .\target\release\cat.exe run "Review this diff"
 - The file tools reject absolute paths, parent traversal, links, Git metadata, and common secret files such as `.env` and private keys. They handle UTF-8 files up to 2 MiB and limit individual results to about 32 KiB. A read can be continued with a zero-based line offset.
 - The app requires a fresh read before overwriting a file. It checks the contents again after review. Stopping a turn leaves already approved changes in place.
 - Approved commands run in the project with your account's permissions, including access outside the project. The shell is PowerShell on Windows and `/bin/sh` on Unix. Check the entire command before accepting.
-- The last completed conversation per project is stored as plain JSON in the user's local app data directory, under `cat`. It keeps up to 50 turns of prompts, replies, and tool summaries. Set `CAT_DATA_DIR` to choose a directory or pass `--no-save` to keep a session in memory. A new conversation replaces the previous save on its first completed turn.
+- The last completed conversation per project is stored as plain JSON in the user's local app data directory, under `cat`. It keeps up to 50 turns of prompts, replies, and tool summaries. Each request includes up to 96 KiB of recent prompt and reply text in complete turns. If the newest turn alone exceeds this budget, the app warns that the request has no prior messages. Set `CAT_DATA_DIR` to choose a directory or pass `--no-save` to keep a session in memory. A new conversation replaces the previous save on its first completed turn.
 - The selected color theme is stored in `settings.json` in the same app data directory. It contains no credentials; delete the file to return to the default theme.
 
 ## Verify

@@ -38,6 +38,7 @@ impl Mode {
 }
 
 pub enum Update {
+    Notice(&'static str),
     Text(String),
     Working(String),
     Review(Review),
@@ -97,12 +98,19 @@ impl Agent {
     pub fn start(&self, session: &Session, prompt: String, files: Vec<String>) -> Job {
         let mut agent = self.clone();
         let history = session.messages();
+        let history_omitted = history.is_empty() && !session.turns.is_empty();
         let turn = Turn::new(prompt.clone());
         let (tx, rx) = mpsc::channel(64);
-        let task = tokio::spawn(async move {
-            let result = agent.run(history, prompt, files, &tx).await;
-            let _ = tx.send(Update::Finished(result)).await;
-        });
+        let task =
+            tokio::spawn(async move {
+                if history_omitted {
+                    let _ = tx.send(Update::Notice(
+                    "The last turn exceeds the context limit. No previous messages were sent."
+                )).await;
+                }
+                let result = agent.run(history, prompt, files, &tx).await;
+                let _ = tx.send(Update::Finished(result)).await;
+            });
         Job {
             turn,
             working: None,

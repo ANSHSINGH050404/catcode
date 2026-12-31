@@ -396,3 +396,25 @@ fn conflicting_session_flags_always_report_usage_errors() {
         );
     }
 }
+
+#[test]
+fn continuing_after_an_oversized_answer_warns_when_history_is_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![
+        json_response(json!({"choices":[{"message":{"content":"a".repeat(96 * 1024)}}]})),
+        json_response(json!({"choices":[{"message":{"content":"next"}}]})),
+    ]);
+    let run = |args: &[&str]| {
+        cat(tmp.path())
+            .env("CAT_BASE_URL", &base)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    ok(run(&["run", "large"]));
+    let out = run(&["run", "-c", "continue"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("No previous messages"));
+    assert_eq!(ok(out), "next\n");
+    let requests = server.join().unwrap();
+    assert_eq!(requests[1].1["messages"].as_array().unwrap().len(), 2);
+}

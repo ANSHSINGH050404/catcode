@@ -28,6 +28,11 @@ fn centered(rect: Rect, width: u16) -> Rect {
     )
 }
 
+fn pad_x(rect: Rect, width: u16) -> Rect {
+    let width = width.min(rect.width / 2);
+    Rect::new(rect.x + width, rect.y, rect.width - width * 2, rect.height)
+}
+
 fn accent(app: &App) -> Color {
     match app.agent.mode {
         Mode::Build => app.theme.accent,
@@ -271,6 +276,7 @@ fn viewport(f: &mut Frame, rect: Rect, lines: Vec<Line<'_>>, scroll: &mut usize,
 
 fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
     let theme = app.theme;
+    let rect = pad_x(rect, 2);
     let area = Rect::new(rect.x, rect.y + 2, rect.width, rect.height - 5);
     app.page = area.height.saturating_sub(1).max(1);
     let (title, lines, legend) = if let Some(review) = &app.review {
@@ -420,11 +426,14 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
             .title(title.fg(theme.accent)),
         rect,
     );
-    let inner = Rect::new(
-        rect.x + 1,
-        rect.y + 1,
-        rect.width.saturating_sub(2),
-        rect.height.saturating_sub(2),
+    let inner = pad_x(
+        Rect::new(
+            rect.x + 1,
+            rect.y + 1,
+            rect.width.saturating_sub(2),
+            rect.height.saturating_sub(2),
+        ),
+        1,
     );
     if keys.invalid {
         f.render_widget(
@@ -517,11 +526,14 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
             .title(title.fg(theme.muted)),
         rect,
     );
-    let inner = Rect::new(
-        rect.x + 1,
-        rect.y + 1,
-        rect.width.saturating_sub(2),
-        rect.height.saturating_sub(2),
+    let inner = pad_x(
+        Rect::new(
+            rect.x + 1,
+            rect.y + 1,
+            rect.width.saturating_sub(2),
+            rect.height.saturating_sub(2),
+        ),
+        1,
     );
     let list_height = inner.height.saturating_sub(search_rows + u16::from(failed)) as usize;
     let avail = inner.width as usize;
@@ -666,10 +678,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         );
         return;
     }
+    let outer_x = if screen.width >= 40 { 4 } else { 2 };
     let main = Rect::new(
-        screen.x + 2,
+        screen.x + outer_x,
         screen.y + 1,
-        screen.width - 4,
+        screen.width - outer_x * 2,
         screen.height - 2,
     );
     if app.help || app.review.is_some() {
@@ -692,9 +705,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             .fg(theme.accent)
             .wrap(Wrap { trim: true })
     });
+    let note_width = area.width.saturating_sub(6);
     let note_height = notice
         .as_ref()
-        .map_or(0, |p| p.line_count(area.width).min(3) as u16)
+        .map_or(0, |p| p.line_count(note_width).min(3) as u16)
         .min(area.height.saturating_sub(9));
     let max_input = area.height.saturating_sub(9 + note_height).clamp(1, 6);
     let height = 3 + input.lines.len().min(max_input as usize) as u16;
@@ -706,11 +720,16 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         if show_logo {
             logo(f, Rect { y: start, ..area }, &theme);
         }
-        location(f, row(main, main.height - 1), app, true);
+        location(f, pad_x(row(main, main.height - 1), 2), app, true);
         start + top
     } else {
         let y = area.bottom() - height - 1 - note_height;
-        let body = Rect::new(area.x, area.y + 2, area.width, y.saturating_sub(area.y + 2));
+        let body = Rect::new(
+            area.x + 2,
+            area.y + 2,
+            area.width.saturating_sub(4),
+            y.saturating_sub(area.y + 2),
+        );
         let mut lines = Vec::new();
         for turn in &app.session.turns {
             transcript(&mut lines, turn, &theme);
@@ -728,7 +747,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         }
         app.page = body.height.saturating_sub(1).max(1);
         viewport(f, body, lines, &mut app.scroll, true);
-        location(f, row(area, 0), app, false);
+        location(f, pad_x(row(area, 0), 2), app, false);
         f.render_widget(
             Line::from("\u{2500}".repeat(area.width as usize)).fg(theme.border),
             row(area, 1),
@@ -770,14 +789,20 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             ],
         )
     };
-    render_hints(f, hints, row(prompt, height));
+    let hint_rect = if area.width >= 52 {
+        pad_x(row(prompt, height), 3)
+    } else {
+        row(prompt, height)
+    };
+    render_hints(f, hints, hint_rect);
     if let Some(p) = notice {
         f.render_widget(
             p,
             Rect {
+                x: area.x + 3,
                 y: y + height + 1,
+                width: note_width,
                 height: note_height,
-                ..area
             },
         );
     }

@@ -193,3 +193,18 @@ fn read_and_edit_use_the_same_windows_path_identity() -> Result<()> {
     assert!(ws.change("file.txt", None, "overwrite").is_err());
     Ok(())
 }
+
+#[test]
+fn grep_shows_the_match_even_at_the_end_of_a_long_unicode_line() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let ws = Workspace::open(project.path())?;
+    fs::write(
+        ws.root.join("dist.js"),
+        format!("{}needle", "猫".repeat(2400)),
+    )?;
+    let result = ws.search(".", "*.js", Some("needle"))?;
+    assert!(result.starts_with("dist.js:1: …"));
+    assert!(result.ends_with("needle"));
+    assert!(result.len() < 2050);
+    Ok(())
+}

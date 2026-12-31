@@ -208,11 +208,11 @@ impl Workspace {
             if let Some(regex) = &regex {
                 let Ok(contents) = text(path) else { continue };
                 for (i, line) in contents.lines().enumerate() {
-                    if regex.is_match(line) {
+                    if let Some(hit) = regex.find(line) {
                         matches.push(format!(
                             "{name}:{}: {}",
                             i + 1,
-                            &line[..line.floor_char_boundary(2000.min(line.len()))]
+                            match_excerpt(line, hit.range())
                         ));
                         if matches.len() > 100 {
                             break;
@@ -332,6 +332,19 @@ impl Workspace {
         self.seen.insert(path, change.after);
         Ok(format!("Saved {}", change.path))
     }
+}
+
+fn match_excerpt(line: &str, hit: std::ops::Range<usize>) -> String {
+    const WIDTH: usize = 2000;
+    if line.len() <= WIDTH {
+        return line.to_owned();
+    }
+    let context = WIDTH.saturating_sub(hit.len()) / 2;
+    let start = line.ceil_char_boundary(hit.start.saturating_sub(context).min(line.len() - WIDTH));
+    let end = line.floor_char_boundary((start + WIDTH).min(line.len()));
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < line.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", &line[start..end])
 }
 
 fn numbered(contents: &str, offset: usize, count: usize) -> Result<String> {

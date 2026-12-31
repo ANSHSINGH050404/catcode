@@ -1,0 +1,234 @@
+mod agent;
+mod provider;
+mod session;
+mod shell;
+mod tools;
+mod ui;
+mod workspace;
+
+use std::{
+    io::{self, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand};
+
+use agent::{Agent, Mode, Update};
+use provider::Provider;
+use session::{Session, Store};
+use workspace::Workspace;
+
+#[derive(Parser)]
+#[command(
+    name = "cat",
+    version,
+    about = "A terminal coding assistant. Launch without arguments to open the TUI.",
+    subcommand_precedence_over_arg = true,
+    after_help = "Set OPENAI_API_KEY or use CAT_BASE_URL and CAT_MODEL with a compatible server.\nUse cat run --help for one-shot prompts."
+)]
+struct Args {
+    /// Working directory for this project
+    #[arg(value_name = "PROJECT")]
+    project: Option<PathBuf>,
+
+    /// Submit an initial prompt in the TUI
+    #[arg(short, long)]
+    prompt: Option<String>,
+
+    /// Model name (overrides CAT_MODEL)
+    #[arg(short, long, global = true)]
+    model: Option<String>,
+
+    /// Build asks before edits and commands. Plan only reads.
+    #[arg(long, global = true, value_enum)]
+    agent: Option<Mode>,
+
+    /// Continue the last saved conversation in this project
+    #[arg(short = 'c', long = "continue", global = true)]
+    resume: bool,
+
+    /// Keep this session in memory only
+    #[arg(long, global = true, conflicts_with = "resume")]
+    no_save: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Send a prompt and stream the answer. Piped stdin is appended and uses Plan mode.
+    Run {
+        #[arg(value_name = "MESSAGE")]
+        message: Vec<String>,
+        /// Attach a project-relative text file. Repeat for multiple files.
+        #[arg(short, long = "file", value_name = "PATH")]
+        files: Vec<String>,
+    },
+}
+
+// Keep terminal control bytes out of labels, output and permission prompts.
+fn display_text(s: &str) -> String {
+    s.chars()
+        .map(|ch| match ch {
+            '\n' | '\t' => ch,
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '�',
+            c if c.is_control() => '�',
+            c => c,
+        })
+        .collect()
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> ExitCode {
+    match start(Args::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("cat: {}", display_text(&format!("{err:#}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn start(args: Args) -> Result<()> {
+    let workspace = Workspace::open(args.project.as_deref().unwrap_or(Path::new(".")))?;
+    let store = if args.no_save {
+        None
+    } else {
+        Some(Store::new(&workspace.root)?)
+    };
+    let mut session = if args.resume {
+        store.as_ref().context("Saving is disabled")?.load()?
+    } else {
+        Session::default()
+    };
+    let mut agent = Agent {
+        workspace,
+        provider: Provider::new(args.model)?,
+        mode: args.agent.unwrap_or_default(),
+    };
+    if let Some(Command::Run { message, files }) = args.command {
+        ensure!(
+            args.prompt.is_none(),
+            "Use cat run MESSAGE without --prompt"
+        );
+        let mut prompt = message.join(" ");
+        if !io::stdin().is_terminal() {
+            let mut input = String::new();
+            io::stdin().read_to_string(&mut input)?;
+            if !input.is_empty() {
+                if !prompt.is_empty() {
+                    prompt.push('\n');
+                }
+                prompt.push_str(&input);
+            }
+        }
+        ensure!(
+            !prompt.trim().is_empty(),
+            "Provide a message or pipe text to cat run"
+        );
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            agent.mode = Mode::Plan;
+        }
+        run(&agent, &mut session, prompt, files).await?;
+        if let Some(store) = store {
+            store.save(&session).context("Could not save session")?;
+        }
+        return Ok(());
+    }
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "The TUI needs a terminal. For scripts or piped input, use cat run."
+    );
+    ui::open(agent, session, store, args.prompt).await
+}
+
+async fn run(
+    agent: &Agent,
+    session: &mut Session,
+    prompt: String,
+    files: Vec<String>,
+) -> Result<()> {
+    let mut job = agent.start(session, prompt, files);
+    let mut output = io::stdout();
+    let mut line_open = false;
+    loop {
+        let update = tokio::select! {
+            update = job.next() => update,
+            _ = tokio::signal::ctrl_c() => bail!("Interrupted"),
+        };
+        match update {
+            Update::Text(text) => {
+                write!(output, "{}", display_text(&text))?;
+                output.flush()?;
+                line_open = !text.ends_with('\n');
+            }
+            Update::Working(label) => {
+                if line_open {
+                    writeln!(output)?;
+                    line_open = false;
+                }
+                eprintln!("· {}", display_text(&label));
+            }
+            Update::Review(review) => {
+                eprintln!("{}", display_text(&review.preview));
+                eprint!("Allow {}? [y/N] ", display_text(&review.label));
+                io::stderr().flush()?;
+                let mut choice = String::new();
+                io::stdin().read_line(&mut choice)?;
+                let _ = review.answer.send(matches!(
+                    choice.trim().to_ascii_lowercase().as_str(),
+                    "y" | "yes"
+                ));
+            }
+            Update::Tool {
+                success: false,
+                detail,
+            } => eprintln!("  {}", display_text(&detail)),
+            Update::Tool { .. } => (),
+            Update::Finished(result) => {
+                if line_open {
+                    writeln!(output)?;
+                }
+                result?;
+                session.finish(job.into_turn());
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_project_or_run_and_global_options() {
+        let cli = Args::parse_from(["cat", "my project", "-p", "hello"]);
+        assert_eq!(cli.project, Some(PathBuf::from("my project")));
+        assert!(cli.command.is_none());
+        let cli = Args::parse_from([
+            "cat",
+            "-c",
+            "run",
+            "two words",
+            "-f",
+            "x",
+            "--agent",
+            "plan",
+        ]);
+        assert!(
+            matches!(cli.command, Some(Command::Run {message, files}) if message == ["two words"] && files == ["x"])
+        );
+        assert_eq!(cli.agent, Some(Mode::Plan));
+        assert!(cli.resume);
+        assert!(Args::try_parse_from(["cat", "-c", "--no-save"]).is_err());
+    }
+
+    #[test]
+    fn escapes_untrusted_terminal_controls() {
+        assert_eq!(display_text("猫\u{1b}[2J\n\u{202e}x"), "猫�[2J\n�x");
+    }
+}

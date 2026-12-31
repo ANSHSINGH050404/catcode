@@ -1,0 +1,234 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::Path,
+    process::{Command, Output, Stdio},
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+fn cat(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cat"));
+    command
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .env_remove("CAT_API_KEY")
+        .env_remove("CAT_BASE_URL")
+        .env_remove("OPENAI_BASE_URL")
+        .env_remove("OPENAI_API_KEY")
+        .env("CAT_DATA_DIR", root.join("data"))
+        .env("CAT_MODEL", "test-model");
+    command
+}
+
+fn ok(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn json_response(body: Value) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}")
+}
+
+fn stream(data: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{data}")
+}
+
+// Exercise real HTTP framing, CLI parsing, tools and session persistence without
+// reaching any provider. Every HTTP request gets a fresh loopback connection.
+fn mock(responses: Vec<String>) -> (String, thread::JoinHandle<Vec<(String, Value)>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        responses
+            .into_iter()
+            .map(|response| {
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut headers = String::new();
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                    headers.push_str(&line);
+                }
+                let mut body = vec![0; length.unwrap()];
+                reader.read_exact(&mut body).unwrap();
+                assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1"));
+                if let Some(split) = response.find('猫') {
+                    let (a, b) = response.as_bytes().split_at(split + 1);
+                    conn.write_all(a).unwrap();
+                    thread::sleep(Duration::from_millis(10));
+                    conn.write_all(b).unwrap();
+                } else {
+                    conn.write_all(response.as_bytes()).unwrap();
+                }
+                (headers, serde_json::from_slice(&body).unwrap())
+            })
+            .collect()
+    });
+    (base, handle)
+}
+
+#[test]
+fn streams_reads_and_resumes_without_saving_tool_contents_or_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("AGENTS.md"), "Use the project style.").unwrap();
+    fs::write(root.join("sample.rs"), "source body\n").unwrap();
+    fs::write(root.join("context.txt"), "additional context").unwrap();
+    let tool = json!({"choices":[{"delta":{"tool_calls":[
+        {"index":0,"id":"a","function":{"name":"read","arguments":"{\"filePath\":\"sample.rs\"}"}},
+        {"index":1,"id":"b","function":{"name":"write","arguments":"{\"filePath\":\"bad.txt\",\"content\":\"bad\"}"}}
+    ]}, "finish_reason":"tool_calls"}]});
+    let (base, server) = mock(vec![
+        stream(&format!("data: {tool}\n\ndata: [DONE]\n\n")),
+        stream(concat!(
+            ": ping\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"猫\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
+            "data: [DONE]\r\n\r\n"
+        )),
+        json_response(json!({"choices":[{"message":{"content":"Resumed!"}}]})),
+    ]);
+
+    let mut child = cat(root)
+        .env("CAT_BASE_URL", &base)
+        .env("OPENAI_API_KEY", "must-not-leak")
+        .args(["run", "-m", "override", "-f", "context.txt", "Explain this"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"piped text")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Plan mode is read-only"));
+    assert_eq!(ok(out).trim(), "Hello 猫");
+    assert!(!root.join("bad.txt").exists());
+
+    let next = cat(root)
+        .env("CAT_BASE_URL", &base)
+        .env("CAT_API_KEY", "test-secret")
+        .args(["run", "--continue", "follow up"])
+        .output()
+        .unwrap();
+    assert_eq!(ok(next).trim(), "Resumed!");
+    let requests = server.join().unwrap();
+    let first = &requests[0].1;
+    assert!(
+        !requests[0]
+            .0
+            .to_ascii_lowercase()
+            .contains("authorization:")
+    );
+    assert_eq!(first["model"], "override");
+    assert_eq!(first["stream"], true);
+    assert_eq!(first["tools"].as_array().unwrap().len(), 3);
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Use the project style.")
+    );
+    let prompt = first["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.starts_with("Explain this\npiped text"));
+    assert!(prompt.contains("additional context"));
+    let second = &requests[1].1["messages"];
+    assert_eq!(second[2]["role"], "assistant");
+    assert_eq!(second[3]["tool_call_id"], "a");
+    assert!(
+        second[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("00001| source body")
+    );
+    assert_eq!(second[4]["tool_call_id"], "b");
+    assert!(second[4]["content"].as_str().unwrap().contains("read-only"));
+    assert!(requests[2].0.contains("Bearer test-secret"));
+    assert_eq!(requests[2].1["model"], "test-model");
+    let resumed = &requests[2].1["messages"];
+    assert_eq!(resumed[1]["content"], "Explain this\npiped text");
+    assert_eq!(resumed[2]["content"], "Hello 猫");
+    assert_eq!(resumed[3]["content"], "follow up");
+    let entry = fs::read_dir(root.join("data/sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let saved = fs::read_to_string(entry.path()).unwrap();
+    for sensitive in [
+        "test-secret",
+        "must-not-leak",
+        "source body",
+        "additional context",
+    ] {
+        assert!(!saved.contains(sensitive));
+    }
+}
+
+#[test]
+fn provider_errors_are_redacted_and_partial_responses_are_not_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![
+        "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"invalid secret-key\"}}".into(),
+        stream("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"),
+        stream("data: {\"error\":{\"message\":\"invalid secret-key\"}}\n\n"),
+    ]);
+    for expected in [
+        "401 Unauthorized",
+        "Stream ended before completion",
+        "invalid [redacted]",
+    ] {
+        let output = cat(tmp.path())
+            .env("CAT_BASE_URL", &base)
+            .env("CAT_API_KEY", "secret-key")
+            .args(["run", "prompt"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("secret-key"));
+        assert!(!tmp.path().join("data").exists());
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn cli_usage_and_local_failures_need_no_provider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let help = ok(cat(tmp.path()).arg("--help").output().unwrap());
+    assert!(help.contains("cat run"));
+    for (args, expected) in [
+        (vec!["run"], "Provide a message"),
+        (vec!["run", "test"], "OPENAI_API_KEY"),
+        (vec!["run", "-c", "test"], "No saved session"),
+        (vec!["run", "-f", "../other", "test"], "project-relative"),
+        (vec!["run", "-f", ".env", "test"], "Protected"),
+    ] {
+        let output = cat(tmp.path()).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+}

@@ -108,6 +108,8 @@ impl Editor {
             self.text = self
                 .position
                 .map_or_else(|| self.draft.clone(), |i| self.history[i].clone());
+        } else {
+            return;
         }
         self.cursor = self.text.len();
     }
@@ -229,6 +231,18 @@ mod tests {
         assert_eq!(e.rows(40).lines, ["first", "second", ""]);
         e.key(key(KeyCode::Up));
         assert_eq!(e.rows(40).y, 1);
+    }
+
+    #[test]
+    fn vertical_movement_stops_at_the_edges_without_history() {
+        let mut e = Editor::default();
+        e.insert("abc\ndef");
+        e.key(key(KeyCode::Left));
+        e.key(key(KeyCode::Down));
+        assert_eq!(e.cursor, 6);
+        e.key(key(KeyCode::Up));
+        e.key(key(KeyCode::Up));
+        assert_eq!(e.cursor, 2);
     }
 
     #[test]

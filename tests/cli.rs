@@ -17,6 +17,10 @@ fn cat(root: &Path) -> Command {
         .stdin(Stdio::null())
         .env_remove("CAT_API_KEY")
         .env_remove("CAT_BASE_URL")
+        .env_remove("CAT_PROVIDER")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env_remove("OPENROUTER_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("OPENAI_API_KEY")
         .env("CAT_DATA_DIR", root.join("data"))
@@ -222,6 +226,10 @@ fn cli_usage_and_local_failures_need_no_provider() {
     for (args, expected) in [
         (vec!["run"], "Provide a message"),
         (vec!["run", "test"], "OPENAI_API_KEY"),
+        (
+            vec!["run", "--provider", "gemini", "test"],
+            "GEMINI_API_KEY",
+        ),
         (vec!["run", "-c", "test"], "No saved session"),
         (vec!["run", "-f", "../other", "test"], "project-relative"),
         (vec!["run", "-f", ".env", "test"], "Protected"),
@@ -231,4 +239,39 @@ fn cli_usage_and_local_failures_need_no_provider() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(expected), "{error}");
     }
+    let output = cat(tmp.path())
+        .args(["run", "--provider", "bogus", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("invalid value"), "{error}");
+    let output = cat(tmp.path())
+        .env("CAT_PROVIDER", "unknown")
+        .args(["run", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Invalid CAT_PROVIDER"), "{error}");
+}
+
+#[test]
+fn explicit_provider_uses_its_own_key_and_base_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![json_response(json!({
+        "choices": [{"message": {"content": "OpenAI reply"}}]
+    }))]);
+    let output = cat(tmp.path())
+        .env("CAT_PROVIDER", "gemini")
+        .env("OPENAI_BASE_URL", &base)
+        .env("OPENAI_API_KEY", "openai-secret")
+        .args(["run", "--provider", "openai", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(ok(output).trim(), "OpenAI reply");
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.contains("Bearer openai-secret"));
+    assert_eq!(requests[0].1["model"], "test-model");
 }

@@ -1,9 +1,17 @@
 mod editor;
+mod markdown;
+mod picker;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod view;
 
-use std::{future::pending, io, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::pending,
+    io,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -18,11 +26,15 @@ use tokio::time::{Instant, interval};
 
 use crate::{
     agent::{Agent, Job, Mode, Update},
+    provider::{Model, Provider, Service, valid_model},
     session::{Session, Store, Turn},
     tools::Review,
 };
 
 use editor::Editor;
+use picker::{KeyInput, Menu, Picker};
+
+const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
 struct Restore;
 
@@ -58,7 +70,7 @@ pub async fn open(
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         if app.key(key) { break; }
                     }
-                    Event::Paste(text) if app.job.is_none() && !app.help => app.editor.insert(&text),
+                    Event::Paste(text) if app.job.is_none() && !app.help && app.review.is_none() => app.paste(&text),
                     Event::Resize(_,_) => app.review_visible = false,
                     _ => continue,
                 }
@@ -73,9 +85,18 @@ pub async fn open(
                 app.update(update);
                 dirty = true;
             }
-            _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) => {
-                if dirty || app.started.elapsed().as_millis() / 90 != app.animation_frame {
-                    app.animation_frame = app.started.elapsed().as_millis() / 90;
+            result = App::model_list(&mut app.picker) => {
+                app.listed_models(result);
+                dirty = true;
+            }
+            _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) || app.notice.is_some() => {
+                if app.expire_notice() {
+                    dirty = true;
+                }
+                let animating = app.job.is_some() && app.review.is_none();
+                let frame = app.started.elapsed().as_millis() / 90;
+                if dirty || (animating && frame != app.animation_frame) {
+                    app.animation_frame = frame;
                     terminal.draw(|f| view::draw(f, &mut app))?;
                     dirty = false;
                 }
@@ -90,12 +111,19 @@ struct App {
     session: Session,
     store: Option<Store>,
     editor: Editor,
+    picker: Option<Picker>,
+    key_input: Option<KeyInput>,
+    saved_providers: Vec<Provider>,
+    model_cache: HashMap<Service, Vec<Model>>,
+    decided_providers: HashSet<Service>,
     job: Option<Job>,
     interrupted: Option<Turn>,
     review: Option<Review>,
     review_visible: bool,
     help: bool,
     notice: Option<String>,
+    notice_error: bool,
+    notice_until: Option<Instant>,
     scroll: u16,
     page: u16,
     started: Instant,
@@ -113,12 +141,19 @@ impl App {
             session,
             store,
             editor,
+            picker: None,
+            key_input: None,
+            saved_providers: Vec::new(),
+            model_cache: HashMap::new(),
+            decided_providers: HashSet::new(),
             job: None,
             interrupted: None,
             review: None,
             review_visible: false,
             help: false,
             notice: None,
+            notice_error: false,
+            notice_until: None,
             scroll: 0,
             page: 10,
             started: Instant::now(),
@@ -126,10 +161,44 @@ impl App {
         }
     }
 
+    fn set_notice(&mut self, message: impl Into<String>, error: bool) {
+        self.notice = Some(message.into());
+        self.notice_error = error;
+        self.notice_until = Some(Instant::now() + NOTICE_DURATION);
+    }
+
+    fn notify(&mut self, message: impl Into<String>) {
+        self.set_notice(message, false);
+    }
+
+    fn notify_error(&mut self, message: impl Into<String>) {
+        self.set_notice(message, true);
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        self.notice_error = false;
+        self.notice_until = None;
+    }
+
+    pub(super) fn expire_notice(&mut self) -> bool {
+        if self.notice.is_some()
+            && self
+                .notice_until
+                .is_some_and(|until| Instant::now() >= until)
+        {
+            self.clear_notice();
+            true
+        } else {
+            false
+        }
+    }
+
     fn submit(&mut self) {
+        self.picker = None;
         let input = self.editor.take();
         let prompt = input.trim();
-        self.notice = None;
+        self.clear_notice();
         self.scroll = 0;
         if prompt.is_empty() {
             return;
@@ -139,7 +208,7 @@ impl App {
                 .split_once(char::is_whitespace)
                 .unwrap_or((prompt, ""));
             let arg = arg.trim();
-            match cmd {
+            match cmd.to_ascii_lowercase().as_str() {
                 "/help" => self.help = true,
                 "/new" => {
                     self.session = Session::default();
@@ -159,22 +228,34 @@ impl App {
                                 self.editor.remember(turn.prompt.clone());
                             }
                         }
-                        Err(e) => self.notice = Some(e.to_string()),
+                        Err(e) => self.notify_error(e.to_string()),
                     }
                 }
-                "/model" if arg.is_empty() => {
-                    self.notice = Some(format!(
-                        "{} on {} · /model NAME to switch",
-                        self.agent.provider.model,
-                        self.agent.provider.host()
-                    ))
+                "/provider" if arg.is_empty() => self.fill("/provider "),
+                "/provider" => {
+                    if let Err(error) = self.switch_provider(arg) {
+                        self.notify_error(error.to_string());
+                    }
                 }
-                "/model" if !arg.contains(char::is_whitespace) => {
-                    self.agent.provider.model = arg.to_owned()
+                "/connect" => {
+                    if !arg.is_empty()
+                        && let Err(error) = self.switch_provider(arg)
+                    {
+                        self.notify_error(error.to_string());
+                        return;
+                    }
+                    self.picker = None;
+                    self.key_input = Some(KeyInput::default());
                 }
+                "/model" if arg.is_empty() => self.open_model_picker(),
+                "/model" if valid_model(arg) => {
+                    self.agent.provider.model = arg.to_owned();
+                    self.decided_providers.insert(self.agent.provider.service);
+                }
+                "/model" => self.notify_error("Enter a model ID without spaces."),
                 "/build" => self.agent.mode = Mode::Build,
                 "/plan" => self.agent.mode = Mode::Plan,
-                _ => self.notice = Some("Unknown command. Type /help for commands.".into()),
+                _ => self.notify_error("Unknown command. Type /help for commands."),
             }
             return;
         }
@@ -187,13 +268,17 @@ impl App {
         );
     }
 
-    fn interrupt(&mut self, turn: Turn, message: String) {
+    fn interrupt(&mut self, turn: Turn, message: String, error: bool) {
         // An approved action might have completed before the stream failed.
         // Keep its trace visible, but never replay an unfinished turn.
         self.interrupted = (!turn.parts.is_empty()).then_some(turn);
         self.review = None;
         self.scroll = 0;
-        self.notice = Some(message);
+        if error {
+            self.notify_error(message);
+        } else {
+            self.notify(message);
+        }
     }
 
     fn update(&mut self, update: Update) {
@@ -214,14 +299,14 @@ impl App {
                         if let Some(store) = &self.store
                             && let Err(err) = store.save(&self.session)
                         {
-                            self.notice = Some(format!("Session not saved. {err}"));
+                            self.notify_error(format!("Session not saved. {err}"));
                         }
                     }
                     Err(err) => {
                         if job.turn.parts.is_empty() {
                             self.editor.insert(&job.turn.prompt);
                         }
-                        self.interrupt(job.into_turn(), format!("{err:#}"));
+                        self.interrupt(job.into_turn(), format!("{err:#}"), true);
                     }
                 }
             }
@@ -234,6 +319,38 @@ impl App {
         let interrupt = ctrl && key.code == KeyCode::Char('c');
         let press = key.kind == KeyEventKind::Press;
         let overlay = self.review.is_some() || self.help;
+        if !overlay && self.job.is_none() {
+            if self.key_input.is_some() {
+                self.connection_key(key);
+                return false;
+            }
+            if self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.menu == Menu::Models)
+            {
+                self.model_picker_key(key);
+                return false;
+            }
+            if let Some(picker) = &mut self.picker {
+                if picker.navigate(key.code) {
+                    return false;
+                }
+                if key.code == KeyCode::Esc || interrupt {
+                    self.fill("");
+                    return false;
+                }
+                if key.code == KeyCode::Tab {
+                    if press {
+                        self.complete();
+                    }
+                    return false;
+                }
+                if key.code == KeyCode::Enter && key.modifiers.is_empty() && press {
+                    self.complete();
+                }
+            }
+        }
         match key.code {
             KeyCode::PageUp | KeyCode::PageDown => {
                 if (key.code == KeyCode::PageUp) ^ overlay {
@@ -267,6 +384,7 @@ impl App {
             self.interrupt(
                 job.into_turn(),
                 "Stopped. Press ↑ to recall the prompt.".into(),
+                false,
             );
             return false;
         }
@@ -293,21 +411,25 @@ impl App {
                 return true;
             }
             self.editor.take();
-            self.notice = None;
+            self.clear_notice();
         } else if key.code == KeyCode::Char('d') && ctrl && self.editor.text.is_empty() {
             return true;
         } else if key.code == KeyCode::Tab && press {
             self.agent.mode.toggle();
         } else if key.code == KeyCode::Enter && key.modifiers.is_empty() && press {
-            if matches!(self.editor.text.trim(), "/quit" | "/exit") {
+            if matches!(
+                self.editor.text.trim().to_ascii_lowercase().as_str(),
+                "/quit" | "/exit"
+            ) {
                 return true;
             }
             self.submit();
         } else if key.code == KeyCode::Esc {
-            self.notice = None;
+            self.clear_notice();
             self.scroll = 0;
         } else {
             self.editor.key(key);
+            self.refresh_picker();
         }
         false
     }

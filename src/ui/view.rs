@@ -3,24 +3,21 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style, Stylize},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, Mode, editor::Rows};
+use super::{
+    App, Mode,
+    editor::Rows,
+    markdown,
+    picker::Menu,
+    theme::{BG, BORDER, CODE, GOLD, MINT, MUTED, PANEL, RED, TEXT},
+};
 use crate::{
     display_text,
     session::{Part, Turn},
 };
-
-const BG: Color = Color::Rgb(18, 19, 23);
-const PANEL: Color = Color::Rgb(34, 36, 43);
-const TEXT: Color = Color::Rgb(234, 234, 239);
-const MUTED: Color = Color::Rgb(155, 159, 174);
-const GOLD: Color = Color::Rgb(255, 184, 105);
-const MINT: Color = Color::Rgb(119, 224, 194);
-const RED: Color = Color::Rgb(255, 137, 137);
-const CODE: Color = Color::Rgb(158, 199, 255);
 
 fn row(rect: Rect, n: u16) -> Rect {
     Rect::new(rect.x, rect.y + n, rect.width, 1)
@@ -133,6 +130,16 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
             elapsed.as_secs()
         );
         f.render_widget(Line::from(label).fg(color), row(inner, 0));
+    } else if app.key_input.is_some() {
+        f.render_widget(
+            Line::from("API key dialog open above…").fg(MUTED),
+            row(inner, 0),
+        );
+    } else if app.picker.as_ref().is_some_and(|p| p.menu == Menu::Models) {
+        f.render_widget(
+            Line::from("Model picker open above…").fg(MUTED),
+            row(inner, 0),
+        );
     } else {
         if app.editor.text.is_empty() {
             let hint = match app.agent.mode {
@@ -155,10 +162,10 @@ fn composer(f: &mut Frame, rect: Rect, app: &App, input: Rows<'_>) {
     }
 }
 
-fn transcript<'a>(lines: &mut Vec<Line<'a>>, turn: &'a Turn) {
+fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn) {
     lines.push(Line::from("You").bold().fg(MINT));
     for line in turn.prompt.lines() {
-        lines.push(Line::from(display_text(line)).fg(TEXT));
+        lines.push(Line::from(format!("  {}", display_text(line))).fg(TEXT));
     }
     lines.push(Line::default());
     lines.push(Line::from("cat").fg(GOLD).bold());
@@ -166,47 +173,17 @@ fn transcript<'a>(lines: &mut Vec<Line<'a>>, turn: &'a Turn) {
         match part {
             Part::Tool { label, success } => {
                 let icon = if *success {
-                    "✓ ".fg(MINT)
+                    "\u{2713} ".fg(MINT)
                 } else {
-                    "× ".fg(RED)
+                    "\u{00d7} ".fg(RED)
                 };
-                lines.push(Line::from(vec![icon, display_text(label).fg(MUTED)]));
+                lines.push(Line::from(vec![
+                    "  ".into(),
+                    icon,
+                    display_text(label).fg(MUTED),
+                ]));
             }
-            Part::Text(s) => {
-                let mut code = false;
-                for line in s.lines() {
-                    if line.trim_start().starts_with("~~~") || line.trim_start().starts_with("```")
-                    {
-                        code = !code;
-                        let lang = line.trim_start()[3..].trim();
-                        lines.push(Line::from(format!("  {}", display_text(lang))).fg(MUTED));
-                    } else if code {
-                        lines.push(
-                            Line::from(format!("  {}", display_text(line).replace('\t', "    ")))
-                                .fg(CODE),
-                        );
-                    } else if line.starts_with('#') && line.trim_start_matches('#').starts_with(' ')
-                    {
-                        lines.push(
-                            Line::from(display_text(line.trim_start_matches('#').trim_start()))
-                                .fg(TEXT)
-                                .bold(),
-                        );
-                    } else {
-                        let spans: Vec<_> = line
-                            .split('`')
-                            .enumerate()
-                            .map(|(i, s)| {
-                                Span::styled(
-                                    display_text(s),
-                                    Style::default().fg(if i % 2 == 0 { TEXT } else { CODE }),
-                                )
-                            })
-                            .collect();
-                        lines.push(Line::from(spans));
-                    }
-                }
-            }
+            Part::Text(s) => markdown::render(lines, s),
         }
     }
     lines.push(Line::default());
@@ -251,7 +228,11 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
         let lines = vec![
             Line::from("Conversation").fg(MINT).bold(),
             keys(&[("/new", "start fresh"), ("/resume", "last saved chat")]),
-            keys(&[("/model NAME", "change model"), ("/quit", "exit")]),
+            keys(&[
+                ("/provider NAME", "switch service"),
+                ("/model NAME", "change model"),
+            ]),
+            keys(&[("/connect [NAME]", "save an API key"), ("/quit", "exit")]),
             keys(&[("tab", "Build / Plan"), ("esc", "cancel request")]),
             Line::default(),
             Line::from("Editing").fg(MINT).bold(),
@@ -262,10 +243,15 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
             ]),
             keys(&[("pgup / pgdn", "scroll"), ("ctrl+home / end", "jump")]),
             keys(&[("ctrl+c", "clear input or exit")]),
+            keys(&[
+                ("↑ ↓", "picker"),
+                ("enter / tab", "complete"),
+                ("esc", "close picker"),
+            ]),
             Line::default(),
             Line::from("Connection").fg(MINT).bold(),
             Line::from(
-                "Set OPENAI_API_KEY before launch, or set CAT_BASE_URL and CAT_MODEL for a compatible server. Use CAT_API_KEY if it requires a key.",
+                "Use /provider gemini, openrouter, openai or custom. /connect saves a key in auth.json. Before launch set GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or CAT_BASE_URL.",
             ),
             Line::default(),
             Line::from(
@@ -284,7 +270,233 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
     app.review_visible = app.review.is_some();
 }
 
+fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
+    let Some(keys) = &app.key_input else { return };
+    if app.job.is_some() {
+        return;
+    }
+    let width = area.width.min(72);
+    let x = area.x + (area.width - width) / 2;
+    let height = 5.min(area.height);
+    let available = prompt_y.saturating_sub(area.y).saturating_sub(1);
+    let y = if available >= height {
+        prompt_y.saturating_sub(height + 1)
+    } else {
+        area.y + area.height.saturating_sub(height) / 2
+    };
+    let rect = Rect::new(x, y, width, height);
+    let service = app.agent.provider.service;
+    let title = format!(" Connect · {} ", service.name());
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(GOLD))
+            .style(Style::default().bg(PANEL))
+            .title(title.fg(GOLD)),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 1,
+        rect.y + 1,
+        rect.width.saturating_sub(2),
+        rect.height.saturating_sub(2),
+    );
+    if keys.invalid {
+        f.render_widget(
+            Line::from("Enter a key without spaces").fg(RED),
+            row(inner, 0),
+        );
+    } else {
+        f.render_widget(
+            Line::from(format!("{} key · {}", service.name(), service.key_name())).fg(GOLD),
+            row(inner, 0),
+        );
+    }
+    let masked = "•".repeat(keys.len().min(inner.width.saturating_sub(1) as usize));
+    if masked.is_empty() {
+        f.render_widget(Line::from("Paste or type key").fg(MUTED), row(inner, 1));
+    } else {
+        f.render_widget(Line::from(masked.clone()).fg(TEXT), row(inner, 1));
+    }
+    if inner.height >= 3 {
+        f.render_widget(
+            Line::from("enter save · esc cancel · paste works").fg(MUTED),
+            row(inner, 2),
+        );
+    }
+    let cursor_x = inner.x + masked.width() as u16;
+    f.set_cursor_position((cursor_x.min(inner.right().saturating_sub(1)), inner.y + 1));
+}
+
+fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
+    let Some(picker) = &app.picker else { return };
+    if app.job.is_some() || app.key_input.is_some() {
+        return;
+    }
+    let max_height = prompt_y.saturating_sub(area.y).saturating_sub(1);
+    if max_height < 3 || area.width < 24 {
+        return;
+    }
+    let width = area.width.min(72);
+    let x = area.x + (area.width - width) / 2;
+    let modal = picker.menu == Menu::Models;
+    let failed = modal && picker.failed;
+    let search_rows = u16::from(modal);
+    let desired = picker.items.len() + usize::from(modal) + usize::from(failed) + 2;
+    let ceiling = max_height.min(12);
+    let minimum = if modal { ceiling.min(4) } else { 3 };
+    let height = (desired as u16).clamp(minimum, ceiling);
+    let rect = Rect::new(x, prompt_y.saturating_sub(height + 1), width, height);
+    let title = match picker.menu {
+        Menu::Commands => " Commands ".to_owned(),
+        Menu::Providers => " Providers ".to_owned(),
+        Menu::Models => {
+            let count = picker
+                .items
+                .iter()
+                .filter(|item| item.detail != "Use exact ID")
+                .count();
+            let mut title = format!(" Models · {count}");
+            if picker.request.is_some() {
+                title.push_str(" · loading…");
+            }
+            if picker.failed {
+                title.push_str(" · unavailable");
+            }
+            title.push(' ');
+            title
+        }
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(MUTED))
+            .style(Style::default().bg(PANEL))
+            .title(title.fg(MUTED)),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 1,
+        rect.y + 1,
+        rect.width.saturating_sub(2),
+        rect.height.saturating_sub(2),
+    );
+    let list_height = inner.height.saturating_sub(search_rows + u16::from(failed)) as usize;
+    let avail = inner.width as usize;
+    if modal {
+        let line = if picker.query.is_empty() {
+            Line::from(" Search: type to filter models").fg(MUTED)
+        } else {
+            Line::from(vec![
+                Span::styled(" Search: ", Style::default().fg(MUTED)),
+                Span::styled(display_text(&picker.query), Style::default().fg(TEXT)),
+            ])
+        };
+        f.render_widget(line, row(inner, 0));
+        let cursor_x = (inner.x + 9 + display_text(&picker.query).width() as u16)
+            .min(inner.right().saturating_sub(1));
+        f.set_cursor_position((cursor_x, inner.y));
+    }
+    if picker.items.is_empty() {
+        if list_height > 0 {
+            let message = if modal && picker.request.is_some() {
+                " Loading models…"
+            } else {
+                " No matches"
+            };
+            f.render_widget(Line::from(message).fg(MUTED), row(inner, search_rows));
+        }
+    } else if list_height > 0 {
+        let start = picker
+            .selected
+            .saturating_sub(list_height.saturating_sub(1));
+        let end = (start + list_height).min(picker.items.len());
+        for (offset, item) in picker.items[start..end].iter().enumerate() {
+            let selected = start + offset == picker.selected;
+            let label = display_text(&item.label);
+            let detail = display_text(&item.detail);
+            let label_width = label.width();
+            let used = 1 + label_width;
+            let mut spans = vec![Span::styled(
+                format!(" {label}"),
+                if selected {
+                    Style::default()
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            )];
+            if !detail.is_empty() && used + detail.width() + 2 <= avail {
+                spans.push(Span::raw(" ".repeat(avail - used - detail.width() - 1)));
+                spans.push(Span::styled(
+                    detail.to_owned(),
+                    Style::default().fg(if selected { BG } else { MUTED }),
+                ));
+                spans.push(Span::raw(" "));
+            } else if used < avail {
+                spans.push(Span::raw(" ".repeat(avail - used)));
+            }
+            let style = if selected {
+                Style::default().bg(GOLD).fg(BG).bold()
+            } else {
+                Style::default()
+            };
+            f.render_widget(
+                Line::from(spans).style(style),
+                row(inner, search_rows + offset as u16),
+            );
+        }
+    }
+    if failed {
+        f.render_widget(
+            Line::from(" Could not list models · type an ID").fg(RED),
+            row(inner, search_rows + list_height as u16),
+        );
+    }
+}
+
+fn toast(f: &mut Frame, area: Rect, app: &App) {
+    let Some(message) = app.notice.as_deref() else {
+        return;
+    };
+    if area.width < 28 || area.height < 5 {
+        return;
+    }
+    let width = area.width.min(64);
+    let paragraph = Paragraph::new(display_text(message)).wrap(Wrap { trim: true });
+    let text_height = paragraph.line_count(width.saturating_sub(4)) as u16;
+    let height = text_height.clamp(1, area.height.saturating_sub(2)) + 2;
+    let rect = Rect::new(area.x + area.width - width, area.y, width, height);
+    let color = if app.notice_error { RED } else { GOLD };
+    let title = if app.notice_error {
+        " Error "
+    } else {
+        " Notice "
+    };
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(color))
+            .style(Style::default().bg(PANEL))
+            .title(title.fg(color).bold()),
+        rect,
+    );
+    let inner = Rect::new(
+        rect.x + 2,
+        rect.y + 1,
+        rect.width.saturating_sub(4),
+        rect.height.saturating_sub(2),
+    );
+    f.render_widget(paragraph.style(Style::default().fg(TEXT).bg(PANEL)), inner);
+}
+
 pub(super) fn draw(f: &mut Frame, app: &mut App) {
+    app.expire_notice();
     let screen = f.area();
     f.render_widget(Block::default().fg(TEXT).bg(BG), screen);
     if screen.width < 32 || screen.height < 10 {
@@ -302,16 +514,21 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         screen.height - 2,
     );
     if app.help || app.review.is_some() {
-        return overlay(f, centered(main, 104), app);
+        overlay(f, centered(main, 104), app);
+        toast(f, main, app);
+        return;
     }
     let home = app.session.turns.is_empty() && app.job.is_none() && app.interrupted.is_none();
     let area = centered(main, if home { 76 } else { 104 });
     let input = app.editor.rows((area.width - 5) as usize);
-    let note = app.notice.as_deref().or_else(|| {
-        (home && !app.agent.provider.ready())
-            .then_some("Set OPENAI_API_KEY or configure a local model with /help")
+    let note = (home && !app.agent.provider.ready()).then(|| {
+        format!(
+            "Use /connect or set {} for {}",
+            app.agent.provider.service.key_name(),
+            app.agent.provider.service.name()
+        )
     });
-    let notice = note.map(|s| {
+    let notice = note.as_deref().map(|s| {
         Paragraph::new(display_text(s))
             .fg(GOLD)
             .wrap(Wrap { trim: true })
@@ -349,12 +566,31 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         app.page = body.height.saturating_sub(1).max(1);
         viewport(f, body, lines, &mut app.scroll, true);
         location(f, row(area, 0), app, false);
+        f.render_widget(
+            Line::from("\u{2500}".repeat(area.width as usize)).fg(BORDER),
+            row(area, 1),
+        );
         y
     };
     let prompt = Rect { y, height, ..area };
+    picker_popup(f, area, y, app);
     composer(f, prompt, app, input);
     let hints = if app.job.is_some() {
         keys(&[("esc", "stop"), ("pgup", "scroll")])
+    } else if app.key_input.is_some() {
+        keys(&[("enter", "save"), ("esc", "cancel")])
+    } else if app
+        .picker
+        .as_ref()
+        .is_some_and(|picker| picker.menu == Menu::Models)
+    {
+        keys(&[
+            ("↑↓", "scroll"),
+            ("enter", "select"),
+            ("esc", "keep current"),
+        ])
+    } else if app.picker.is_some() {
+        keys(&[("↑↓", "select"), ("enter", "complete"), ("esc", "close")])
     } else if area.width < 52 {
         keys(&[("enter", "send"), ("tab", "mode"), ("/help", "")])
     } else {
@@ -376,4 +612,6 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             },
         );
     }
+    key_dialog(f, area, y, app);
+    toast(f, main, app);
 }

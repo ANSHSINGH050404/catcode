@@ -7,6 +7,7 @@ mod ui;
 mod workspace;
 
 use std::{
+    env,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -14,9 +15,10 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
+use directories::ProjectDirs;
 
 use agent::{Agent, Mode, Update};
-use provider::Provider;
+use provider::{Provider, Service};
 use session::{Session, Store};
 use workspace::Workspace;
 
@@ -26,7 +28,7 @@ use workspace::Workspace;
     version,
     about = "A terminal coding assistant. Launch without arguments to open the TUI.",
     subcommand_precedence_over_arg = true,
-    after_help = "Set OPENAI_API_KEY or use CAT_BASE_URL and CAT_MODEL with a compatible server.\nUse cat run --help for one-shot prompts."
+    after_help = "Type / in the TUI to pick a provider or model, or /connect to save an API key.\nSet GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or configure CAT_BASE_URL.\nUse cat run --help for one-shot prompts."
 )]
 struct Args {
     /// Working directory for this project
@@ -36,6 +38,10 @@ struct Args {
     /// Submit an initial prompt in the TUI
     #[arg(short, long)]
     prompt: Option<String>,
+
+    /// Model service (overrides CAT_PROVIDER)
+    #[arg(long, global = true, value_enum, ignore_case = true)]
+    provider: Option<Service>,
 
     /// Model name (overrides CAT_MODEL)
     #[arg(short, long, global = true)]
@@ -81,6 +87,13 @@ fn display_text(s: &str) -> String {
         .collect()
 }
 
+fn data_dir() -> Option<PathBuf> {
+    env::var_os("CAT_DATA_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| ProjectDirs::from("", "", "cat").map(|p| p.data_local_dir().to_owned()))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
     match start(Args::parse()).await {
@@ -106,7 +119,7 @@ async fn start(args: Args) -> Result<()> {
     };
     let mut agent = Agent {
         workspace,
-        provider: Provider::new(args.model)?,
+        provider: Provider::new(args.provider, args.model)?,
         mode: args.agent.unwrap_or_default(),
     };
     if let Some(Command::Run { message, files }) = args.command {
@@ -225,6 +238,11 @@ mod tests {
         assert_eq!(cli.agent, Some(Mode::Plan));
         assert!(cli.resume);
         assert!(Args::try_parse_from(["cat", "-c", "--no-save"]).is_err());
+        let cli = Args::parse_from(["cat", "--provider", "gemini", "run", "hello"]);
+        assert_eq!(cli.provider, Some(Service::Gemini));
+        let cli = Args::parse_from(["cat", "run", "--provider", "google", "-m", "demo", "hello"]);
+        assert_eq!(cli.provider, Some(Service::Gemini));
+        assert_eq!(cli.model.as_deref(), Some("demo"));
     }
 
     #[test]

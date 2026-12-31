@@ -5,11 +5,17 @@ use tokio::sync::oneshot;
 
 fn app() -> Result<App> {
     let agent = Agent {
-        provider: Provider::new(Some("test-model".into()))?,
+        provider: Provider::for_test(crate::provider::Service::OpenAI, "test-model"),
         workspace: Workspace::open(std::path::Path::new("."))?,
         mode: Mode::Build,
     };
     Ok(App::new(agent, Session::default(), None))
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.key(press(KeyCode::Char(ch)));
+    }
 }
 
 fn draw(app: &mut App, w: u16, h: u16) -> Result<(String, Position)> {
@@ -31,6 +37,32 @@ fn draw(app: &mut App, w: u16, h: u16) -> Result<(String, Position)> {
 
 fn press(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn close_dialog(app: &mut App) {
+    if app.key_input.is_some() || app.picker.is_some() {
+        app.key(press(KeyCode::Esc));
+    }
+    assert!(app.key_input.is_none() && app.picker.is_none());
+}
+
+fn model(id: &str, tools: Option<bool>) -> crate::provider::Model {
+    crate::provider::Model {
+        id: id.to_owned(),
+        tools,
+    }
+}
+
+fn model_picker_requesting(app: &App) -> bool {
+    app.picker
+        .as_ref()
+        .is_some_and(|picker| picker.menu == Menu::Models && picker.request.is_some())
+}
+
+fn model_picker_cached(app: &App) -> bool {
+    app.picker
+        .as_ref()
+        .is_some_and(|picker| picker.menu == Menu::Models && picker.request.is_none())
 }
 
 #[test]
@@ -56,6 +88,26 @@ fn home_modes_help_model_and_cursor() -> Result<()> {
     assert!(!app.help);
     app.editor.insert("/quit");
     assert!(app.key(press(KeyCode::Enter)));
+    Ok(())
+}
+
+#[test]
+fn markdown_responses_render_formatted_text_and_code() -> Result<()> {
+    let mut app = app()?;
+    let mut turn = crate::session::Turn::new("show formatting".into());
+    turn.push_text(
+        "# Guide\n\nSome **bold** and `code`.\n\n- first item\n- second item\n\n```rust\nfn main() {}\n```",
+    );
+    app.session.finish(turn);
+    let (screen, _) = draw(&mut app, 120, 40)?;
+    assert!(screen.contains("Guide"));
+    assert!(screen.contains("Some bold and code."));
+    assert!(screen.contains("• first item"));
+    assert!(screen.contains("rust"));
+    assert!(screen.contains("fn main() {}"));
+    assert!(!screen.contains("```"));
+    assert!(!screen.contains("**"));
+    assert!(!screen.contains("# Guide"));
     Ok(())
 }
 
@@ -109,7 +161,7 @@ fn an_interrupted_turn_is_visible_but_never_replayed() -> Result<()> {
         success: true,
     });
     turn.push_text("Partial text");
-    app.interrupt(turn, "Stream closed".into());
+    app.interrupt(turn, "Stream closed".into(), true);
     let screen = draw(&mut app, 80, 24)?.0;
     assert!(screen.contains("✓ Edit hello.rs") && screen.contains("Interrupted"));
     assert!(app.session.messages().is_empty());
@@ -143,5 +195,410 @@ fn approvals_must_render_before_accepting_a_fresh_key() -> Result<()> {
     assert!(draw(&mut app, 80, 24)?.0.contains("+last"));
     app.key(press(KeyCode::Enter));
     assert!(!rx.try_recv()?);
+    Ok(())
+}
+
+#[test]
+fn slash_picker_filters_completes_and_applies_models() -> Result<()> {
+    let mut app = app()?;
+    type_text(&mut app, "/");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Commands") && screen.contains("/model") && screen.contains("/provider")
+    );
+    type_text(&mut app, "mo");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("/model") && !screen.contains("/provider"));
+    app.key(press(KeyCode::Tab));
+    assert_eq!(app.editor.text, "/model ");
+    assert!(app.picker.is_none());
+    app.key(press(KeyCode::Enter));
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(app.editor.text.is_empty());
+    assert!(
+        screen.contains("Models")
+            && screen.contains("test-model")
+            && screen.contains("gpt-4o-mini")
+    );
+    type_text(&mut app, "4o");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "gpt-4o-mini");
+    assert!(app.picker.is_none());
+    assert!(app.editor.text.is_empty());
+
+    type_text(&mut app, "/");
+    app.key(press(KeyCode::Esc));
+    assert!(app.editor.text.is_empty());
+    assert!(app.picker.is_none());
+
+    type_text(&mut app, "/help");
+    app.key(press(KeyCode::Enter));
+    assert!(app.help);
+    let help = draw(&mut app, 100, 30)?.0;
+    assert!(help.contains("/connect") && help.contains("GEMINI_API_KEY"));
+    app.key(press(KeyCode::Esc));
+    assert!(!app.help);
+    Ok(())
+}
+
+#[test]
+fn connect_masks_the_key_and_rejects_whitespace() -> Result<()> {
+    let mut app = app()?;
+    assert!(!app.agent.provider.ready());
+    type_text(&mut app, "/connect");
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_some());
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("OpenAI key") && screen.contains("Paste or type key"));
+
+    app.key(press(KeyCode::Char(' ')));
+    assert!(app.key_input.as_ref().unwrap().invalid);
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_some());
+    assert!(!app.agent.provider.ready());
+    assert!(draw(&mut app, 80, 24)?.0.contains("without spaces"));
+
+    for ch in "sk-secret".chars() {
+        app.key(press(KeyCode::Char(ch)));
+    }
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(!screen.contains("sk-secret"));
+    assert!(screen.contains("•••••••••"));
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_none());
+    assert!(app.agent.provider.ready());
+    assert!(app.notice.as_deref().unwrap().contains("OpenAI key set"));
+    assert!(!app.editor.text.contains("secret"));
+    assert!(
+        !app.session
+            .turns
+            .iter()
+            .any(|turn| turn.prompt.contains("secret"))
+    );
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.menu, Menu::Models);
+    assert!(picker.request.is_some());
+    app.key(press(KeyCode::Esc));
+    assert!(app.picker.is_none());
+    assert!(
+        app.decided_providers
+            .contains(&crate::provider::Service::OpenAI)
+    );
+
+    type_text(&mut app, "/connect");
+    app.key(press(KeyCode::Enter));
+    app.key(press(KeyCode::Esc));
+    assert!(app.key_input.is_none());
+    Ok(())
+}
+
+#[test]
+fn connect_saves_the_key_to_auth_json() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.provider = Provider::for_test_with_auth(
+        crate::provider::Service::OpenAI,
+        "test-model",
+        "https://api.openai.com/v1/",
+        tmp.path(),
+    );
+    type_text(&mut app, "/connect");
+    app.key(press(KeyCode::Enter));
+    app.paste("sk-saved\n");
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_none());
+    assert!(app.agent.provider.ready());
+    assert!(app.notice.as_deref().unwrap().contains("OpenAI key saved"));
+    let picker = app.picker.as_ref().expect("model picker");
+    assert_eq!(picker.menu, Menu::Models);
+    assert!(picker.request.is_some());
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("auth.json"))?)?;
+    assert_eq!(raw["openai"]["type"], "api");
+    assert_eq!(raw["openai"]["key"], "sk-saved");
+    assert_eq!(raw["openai"]["base"], "https://api.openai.com/v1/");
+    assert!(!raw.to_string().contains("test-model"));
+    Ok(())
+}
+
+#[test]
+fn provider_picker_switches_and_restores_saved_sessions() -> Result<()> {
+    let mut app = app()?;
+    app.fill("/provider ");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Providers"));
+    for service in ["Gemini", "OpenRouter", "OpenAI", "Custom"] {
+        assert!(screen.contains(service), "{screen}");
+    }
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.service, crate::provider::Service::Gemini);
+    assert_eq!(app.agent.provider.model, "gemini-flash-latest");
+    assert!(app.notice.as_deref().unwrap().contains("Gemini"));
+    assert_eq!(app.saved_providers.len(), 1);
+    close_dialog(&mut app);
+
+    app.fill("/provider openai");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.service, crate::provider::Service::OpenAI);
+    assert_eq!(app.agent.provider.model, "test-model");
+    assert_eq!(app.saved_providers.len(), 1);
+    assert_eq!(
+        app.saved_providers[0].service,
+        crate::provider::Service::Gemini
+    );
+    close_dialog(&mut app);
+
+    app.fill("/provider nope");
+    app.key(press(KeyCode::Enter));
+    assert!(app.notice.as_deref().unwrap().contains("Choose gemini"));
+    assert_eq!(app.agent.provider.service, crate::provider::Service::OpenAI);
+    Ok(())
+}
+
+#[test]
+fn choosing_an_unconfigured_provider_opens_the_key_dialog() -> Result<()> {
+    let mut app = app()?;
+    app.fill("/provider openai");
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_some());
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Connect") && screen.contains("OpenAI key"));
+    assert!(screen.contains("Paste or type key") && screen.contains("OPENAI_API_KEY"));
+
+    app.paste("sk-pasted-key\n");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(!screen.contains("sk-pasted-key"));
+    assert!(screen.contains(&"•".repeat(13)));
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_none());
+    assert!(app.agent.provider.ready());
+    assert!(app.notice.as_deref().unwrap().contains("OpenAI key set"));
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.menu, Menu::Models);
+    assert!(picker.request.is_some());
+    Ok(())
+}
+
+#[test]
+fn model_picker_orders_all_models_filters_and_uses_exact_ids() -> Result<()> {
+    let mut app = app()?;
+    app.agent.provider.set_key("test-key")?;
+    app.fill("/model");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_requesting(&app));
+    assert!(
+        app.picker
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "test-model" && item.detail == "Current")
+    );
+    app.listed_models(Ok(vec![
+        model("zeta", Some(false)),
+        model("tool-b", Some(true)),
+        model("NoTools", Some(false)),
+        model("alpha", Some(false)),
+        model("test-model", Some(false)),
+        model("tool-a", None),
+        model("beta", Some(true)),
+        model("zeta", Some(false)),
+    ]));
+    let picker = app.picker.as_ref().unwrap();
+    let labels: Vec<_> = picker.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "test-model",
+            "beta",
+            "tool-a",
+            "tool-b",
+            "alpha",
+            "NoTools",
+            "zeta"
+        ]
+    );
+    assert_eq!(picker.items[0].detail, "Current · no tools");
+    assert_eq!(picker.items[4].detail, "no tools");
+    assert!(picker.items[1].detail.is_empty());
+    assert!(
+        app.model_cache
+            .contains_key(&crate::provider::Service::OpenAI)
+    );
+
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Models · 7") && screen.contains("test-model"));
+    app.paste("TOOL");
+    let picker = app.picker.as_ref().unwrap();
+    let labels: Vec<_> = picker.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["tool-a", "tool-b", "NoTools", "TOOL"]);
+    assert!(draw(&mut app, 80, 24)?.0.contains("Models · 3"));
+
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.paste("vendor/custom-model");
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.items.len(), 1);
+    assert_eq!(picker.items[0].label, "vendor/custom-model");
+    assert_eq!(picker.items[0].detail, "Use exact ID");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "vendor/custom-model");
+    assert!(app.picker.is_none());
+    Ok(())
+}
+
+#[test]
+fn model_picker_shows_failures_and_retries_on_next_open() -> Result<()> {
+    let mut app = app()?;
+    app.agent.provider.set_key("test-key")?;
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_requesting(&app));
+    app.listed_models(Err(anyhow::anyhow!("offline")));
+    assert!(
+        !app.model_cache
+            .contains_key(&crate::provider::Service::OpenAI)
+    );
+    app.paste("vendor/custom-model");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("unavailable") && screen.contains("Could not list models"));
+    assert!(screen.contains("vendor/custom-model") && screen.contains("Use exact ID"));
+    app.key(press(KeyCode::Esc));
+    assert!(app.picker.is_none());
+    assert!(
+        app.decided_providers
+            .contains(&crate::provider::Service::OpenAI)
+    );
+
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    let picker = app.picker.as_ref().unwrap();
+    assert!(picker.request.is_some() && !picker.failed);
+    assert!(
+        picker
+            .items
+            .iter()
+            .any(|item| item.label == "test-model" && item.detail == "Current")
+    );
+    Ok(())
+}
+
+#[test]
+fn reconnect_clears_model_cache_and_model_picker_uses_cache() -> Result<()> {
+    let mut app = app()?;
+    app.agent.provider.set_key("old-key")?;
+    app.model_cache.insert(
+        crate::provider::Service::OpenAI,
+        vec![model("cached", Some(true))],
+    );
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_cached(&app));
+    assert!(
+        app.picker
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "cached")
+    );
+    app.key(press(KeyCode::Esc));
+
+    type_text(&mut app, "/connect");
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_some());
+    app.paste("new-key");
+    app.key(press(KeyCode::Enter));
+    assert!(app.key_input.is_none());
+    assert!(app.picker.is_none());
+    assert!(
+        !app.model_cache
+            .contains_key(&crate::provider::Service::OpenAI)
+    );
+
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    assert!(model_picker_requesting(&app));
+    app.listed_models(Ok(vec![model("fresh", Some(true))]));
+    assert!(
+        app.model_cache
+            .contains_key(&crate::provider::Service::OpenAI)
+    );
+    Ok(())
+}
+
+#[test]
+fn switching_providers_auto_opens_models_until_a_decision_is_made() -> Result<()> {
+    use crate::provider::{Provider, Service};
+
+    let mut app = app()?;
+    app.agent.provider.set_key("openai-key")?;
+    type_text(&mut app, "/model chosen");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "chosen");
+    assert!(app.decided_providers.contains(&Service::OpenAI));
+
+    let mut gemini = Provider::for_test(Service::Gemini, "gemini-flash-latest");
+    gemini.set_key("gemini-key")?;
+    app.saved_providers.push(gemini);
+    type_text(&mut app, "/provider gemini");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.service, Service::Gemini);
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.menu),
+        Some(Menu::Models)
+    );
+    assert!(app.picker.as_ref().unwrap().request.is_some());
+    app.key(press(KeyCode::Esc));
+    assert!(app.picker.is_none());
+    assert!(app.decided_providers.contains(&Service::Gemini));
+
+    type_text(&mut app, "/provider openai");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.service, Service::OpenAI);
+    assert_eq!(app.agent.provider.model, "chosen");
+    assert!(app.picker.is_none());
+
+    type_text(&mut app, "/provider gemini");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.service, Service::Gemini);
+    assert!(app.picker.is_none());
+
+    type_text(&mut app, "/model");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.menu),
+        Some(Menu::Models)
+    );
+    Ok(())
+}
+
+#[test]
+fn errors_show_as_a_top_right_toast_for_five_seconds() -> Result<()> {
+    let mut app = app()?;
+    app.notify_error(
+        "Provider returned 402 Payment Required • Model error: This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 16000. To increase, visit https://openrouter.ai/settings/credits",
+    );
+    let until = app.notice_until.expect("toast deadline");
+    assert!(until > Instant::now() && until <= Instant::now() + NOTICE_DURATION);
+    assert!(app.notice_error);
+    let (screen, _) = draw(&mut app, 80, 24)?;
+    let top = screen.lines().take(7).collect::<Vec<_>>().join("\n");
+    assert!(top.contains("Error") && top.contains("Provider returned 402"));
+    assert!(top.contains("https://openrouter.ai/settings/credits"));
+    let border = screen.lines().nth(1).unwrap_or_default();
+    assert!(
+        border.chars().count() > 70,
+        "toast should sit at the top right: {border:?}"
+    );
+
+    app.notice_until = Some(app.started);
+    let (screen, _) = draw(&mut app, 80, 24)?;
+    assert!(app.notice.is_none());
+    assert!(!screen.contains("Provider returned 402"));
+
+    app.notify("Saved");
+    let (screen, _) = draw(&mut app, 80, 24)?;
+    assert!(screen.contains("Notice") && screen.contains("Saved"));
+    assert!(!app.notice_error);
     Ok(())
 }

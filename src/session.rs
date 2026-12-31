@@ -1,12 +1,11 @@
 use std::{
     collections::hash_map::DefaultHasher,
-    env, fs,
+    fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -93,11 +92,8 @@ pub struct Store {
 
 impl Store {
     pub fn new(root: &Path) -> Result<Self> {
-        let dir = env::var_os("CAT_DATA_DIR")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| ProjectDirs::from("", "", "cat").map(|p| p.data_local_dir().to_owned()))
-            .context("No data directory. Set CAT_DATA_DIR or pass --no-save.")?;
+        let dir =
+            crate::data_dir().context("No data directory. Set CAT_DATA_DIR or pass --no-save.")?;
         Ok(Self::at(root, &dir))
     }
 

@@ -694,6 +694,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             transcript(&mut lines, turn, &theme);
             lines.push(Line::from("Interrupted · not saved").fg(theme.muted));
         }
+        // Don't let the final turn's spacer occupy the only visible row.
+        if body.height == 1 && lines.last().is_some_and(|line| line.spans.is_empty()) {
+            lines.pop();
+        }
         app.page = body.height.saturating_sub(1).max(1);
         viewport(f, body, lines, &mut app.scroll, true);
         location(f, row(area, 0), app, false);

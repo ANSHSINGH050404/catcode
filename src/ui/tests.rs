@@ -752,3 +752,15 @@ fn short_terminals_keep_the_active_model_query_and_choice_visible() -> Result<()
     assert_eq!(app.agent.provider.model, "uniqueID");
     Ok(())
 }
+
+#[test]
+fn smallest_transcript_opens_on_content_instead_of_the_spacer() -> Result<()> {
+    let mut app = app()?;
+    let mut turn = Turn::new("question".into());
+    turn.push_text("the answer");
+    app.session.finish(turn);
+    for width in [32, 80] {
+        assert!(draw(&mut app, width, 10)?.0.contains("the answer"));
+    }
+    Ok(())
+}

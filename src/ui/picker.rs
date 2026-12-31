@@ -69,6 +69,7 @@ pub(super) struct Picker {
     pub items: Vec<Item>,
     pub query: String,
     pub invalid_query: bool,
+    pub selection_pending_draw: bool,
     models: Vec<Model>,
     pub request: Option<BoxFuture<'static, Result<Vec<Model>>>>,
     pub failed: bool,
@@ -91,6 +92,7 @@ impl Picker {
             items: Vec::new(),
             query: String::new(),
             invalid_query: false,
+            selection_pending_draw: false,
             models: Vec::new(),
             request: None,
             failed: false,
@@ -411,10 +413,14 @@ impl App {
         }
         let provider = &self.agent.provider;
         picker.filter_models(provider);
-        if let Some(label) = previous
-            && let Some(index) = picker.items.iter().position(|item| item.label == label)
-        {
-            picker.selected = index;
+        if let Some(label) = previous {
+            if let Some(index) = picker.items.iter().position(|item| item.label == label) {
+                picker.selected = index;
+            } else {
+                // A key queued for a disappearing preset must not silently
+                // accept a different model before the next frame.
+                picker.selection_pending_draw = true;
+            }
         }
     }
 
@@ -538,7 +544,7 @@ impl App {
                     }
                 }
                 KeyCode::Enter | KeyCode::Tab if key.modifiers.is_empty() && press => {
-                    if picker.invalid_query {
+                    if picker.invalid_query || picker.selection_pending_draw {
                         return;
                     }
                     if let Some(item) = picker.items.get(picker.selected) {

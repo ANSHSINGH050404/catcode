@@ -776,6 +776,9 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         );
     }
     picker_popup(f, area, y, app);
+    if let Some(picker) = &mut app.picker {
+        picker.selection_pending_draw = false;
+    }
     key_dialog(f, area, y, app);
     toast(f, main, app);
 }

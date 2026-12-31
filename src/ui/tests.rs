@@ -839,3 +839,19 @@ fn markdown_keeps_nested_examples_and_only_closes_matching_fences() -> Result<()
     assert!(screen.contains("after") && !screen.contains("**after**"));
     Ok(())
 }
+
+#[test]
+fn model_reload_cannot_accept_a_replacement_before_rendering_it() -> Result<()> {
+    let mut app = app()?;
+    app.agent.provider.set_key("dummy")?;
+    app.open_model_picker();
+    app.paste("mini");
+    assert!(draw(&mut app, 80, 24)?.0.contains("gpt-4.1-mini"));
+    app.listed_models(Ok(vec![model("other-mini", Some(true))]));
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "test-model");
+    assert!(draw(&mut app, 80, 24)?.0.contains("other-mini"));
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "other-mini");
+    Ok(())
+}

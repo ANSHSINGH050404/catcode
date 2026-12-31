@@ -735,3 +735,20 @@ fn model_search_bounds_pasted_and_typed_input_in_bytes() -> Result<()> {
     assert!(picker.invalid_query);
     Ok(())
 }
+
+#[test]
+fn short_terminals_keep_the_active_model_query_and_choice_visible() -> Result<()> {
+    let mut app = app()?;
+    app.open_model_picker();
+    app.paste("uniqueID");
+    for (w, h) in [(80, 12), (32, 10)] {
+        let screen = draw(&mut app, w, h)?.0;
+        assert!(screen.contains("Search: uniqueID"), "{screen}");
+        assert_eq!(screen.matches("uniqueID").count(), 2);
+    }
+    app.listed_models(Err(anyhow::anyhow!("offline")));
+    assert_eq!(draw(&mut app, 80, 10)?.0.matches("uniqueID").count(), 2);
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.agent.provider.model, "uniqueID");
+    Ok(())
+}

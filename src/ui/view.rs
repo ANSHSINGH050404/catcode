@@ -451,19 +451,22 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     }
     let theme = app.theme;
     let max_height = prompt_y.saturating_sub(area.y).saturating_sub(1);
-    if max_height < 3 || area.width < 24 {
-        return;
-    }
     let width = area.width.min(72);
     let x = area.x + (area.width - width) / 2;
     let modal = picker.menu == Menu::Models;
     let failed = modal && picker.failed;
     let search_rows = u16::from(modal);
     let desired = picker.items.len() + usize::from(modal) + usize::from(failed) + 2;
-    let ceiling = max_height.min(12);
-    let minimum = if modal { ceiling.min(4) } else { 3 };
-    let height = (desired as u16).clamp(minimum, ceiling);
-    let rect = Rect::new(x, prompt_y.saturating_sub(height + 1), width, height);
+    let minimum = 3 + search_rows + u16::from(failed);
+    let centered = max_height < minimum;
+    let ceiling = if centered { area.height } else { max_height }.min(12);
+    let height = desired.clamp(minimum as usize, ceiling as usize) as u16;
+    let y = if centered {
+        area.y + (area.height - height) / 2
+    } else {
+        prompt_y - height - 1
+    };
+    let rect = Rect::new(x, y, width, height);
     let title = match picker.menu {
         Menu::Commands => " Commands ".to_owned(),
         Menu::Providers => " Providers ".to_owned(),
@@ -701,7 +704,6 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         y
     };
     let prompt = Rect { y, height, ..area };
-    picker_popup(f, area, y, app);
     composer(f, prompt, app, input);
     let hints = if app.job.is_some() {
         keys(&theme, &[("esc", "stop"), ("pgup", "scroll")])
@@ -749,6 +751,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             },
         );
     }
+    picker_popup(f, area, y, app);
     key_dialog(f, area, y, app);
     toast(f, main, app);
 }

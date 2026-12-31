@@ -379,7 +379,11 @@ impl Reply {
                     call.id = id.to_owned();
                 }
                 let function = &item["function"];
-                if let Some(name) = function["name"].as_str() {
+                // Some compatible servers repeat the complete function name
+                // on every argument fragment. Others stream the name in parts.
+                if let Some(name) = function["name"].as_str()
+                    && name != call.function.name
+                {
                     call.function.name.push_str(name);
                 }
                 if let Some(args) = function.get("arguments") {
@@ -480,6 +484,27 @@ mod tests {
             r#"{"filePath":"lib.rs"}"#
         );
         assert_eq!(reply.calls[&1].function.arguments, r#"{"pattern":"*.rs"}"#);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accepts_fragmented_and_repeated_tool_names() -> Result<()> {
+        let (tx, _rx) = tokio::sync::mpsc::channel(2);
+        for names in [["read", "read"], ["re", "ad"]] {
+            let mut reply = Reply::default();
+            for (name, args) in names.into_iter().zip(["{\"filePath\":", "\"sample\"}"]) {
+                let call = json!({"id":"a","index":0,"function":{"name":name,"arguments":args}});
+                reply
+                    .push(json!({"choices":[{"delta":{"tool_calls":[call]}}]}), &tx)
+                    .await?;
+            }
+            reply.validate()?;
+            assert_eq!(reply.calls[&0].function.name, "read");
+            assert_eq!(
+                reply.calls[&0].function.arguments,
+                r#"{"filePath":"sample"}"#
+            );
+        }
         Ok(())
     }
 

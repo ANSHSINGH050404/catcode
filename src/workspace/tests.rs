@@ -175,3 +175,21 @@ fn scoped_search_inherits_ignores_and_negations() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn read_and_edit_use_the_same_windows_path_identity() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ws = Workspace::open(tmp.path())?;
+    fs::write(ws.root.join("FILE.txt"), "original")?;
+    if !ws.root.join("file.txt").exists() {
+        return Ok(()); // Case-sensitive volume.
+    }
+    ws.read("FILE.txt", 0, 1)?;
+    let change = ws.change("file.txt", Some(("original", false)), "edited")?;
+    ws.apply(change)?;
+    assert_eq!(fs::read_to_string(ws.root.join("FILE.txt"))?, "edited");
+    fs::write(ws.root.join("FILE.txt"), "external")?;
+    assert!(ws.change("file.txt", None, "overwrite").is_err());
+    Ok(())
+}

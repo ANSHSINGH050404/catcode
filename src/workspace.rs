@@ -135,6 +135,12 @@ impl Workspace {
                 Err(e) => return Err(e.into()),
             }
         }
+        // Use the filesystem's spelling for existing Windows paths, including
+        // case-sensitive directories. Check every component for links first.
+        #[cfg(windows)]
+        if path.try_exists()? {
+            return Ok(fs::canonicalize(path)?);
+        }
         Ok(path)
     }
 
@@ -155,7 +161,7 @@ impl Workspace {
     }
 
     pub fn search(&self, dir: &str, pattern: &str, query: Option<&str>) -> Result<String> {
-        let base = fs::canonicalize(self.resolve(dir)?)?;
+        let base = self.resolve(dir)?;
         ensure!(base.is_dir(), "Expected a project directory");
         let glob = Glob::new(pattern)?.compile_matcher();
         let regex = query.map(Regex::new).transpose()?;

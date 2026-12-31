@@ -28,7 +28,7 @@ $env:CAT_MODEL = "your-local-model"
 .\target\release\cat.exe C:\projects\example
 ```
 
-Choose a provider explicitly with `--provider gemini|openrouter|openai|custom` or `CAT_PROVIDER`. Without either, the client detects the provider from the environment: `CAT_BASE_URL`, then `OPENAI_BASE_URL` or `OPENAI_API_KEY`, then `GEMINI_API_KEY`, then `OPENROUTER_API_KEY`.
+Choose a provider explicitly with `--provider gemini|openrouter|openai|custom` or `CAT_PROVIDER`. Without either, the client detects the provider from the environment: `CAT_BASE_URL`, then `OPENAI_BASE_URL` or `OPENAI_API_KEY`, then `GEMINI_API_KEY`, then `OPENROUTER_API_KEY`. If none of these or a saved provider is configured, `GOOGLE_API_KEY` selects Gemini. Use `--provider` to pin the service.
 
 The client appends `/chat/completions` and `/models` to the API root. `CAT_BASE_URL` takes precedence over `OPENAI_BASE_URL`. A provider selection binds its credentials and API root together: custom roots only receive `CAT_API_KEY`, never another provider's key. Otherwise OpenAI uses `CAT_API_KEY` or falls back to `OPENAI_API_KEY` when no `CAT_BASE_URL` is set.
 

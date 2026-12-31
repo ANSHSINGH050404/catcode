@@ -148,6 +148,9 @@ impl Config {
             Service::Gemini
         } else if stored_configured(Service::OpenRouter, &get, &stored) {
             Service::OpenRouter
+        } else if get("GOOGLE_API_KEY").is_some() {
+            // The general Google alias must not displace an existing provider.
+            Service::Gemini
         } else {
             Service::OpenAI
         };
@@ -281,6 +284,26 @@ mod tests {
         assert_eq!(explicit.base.host_str(), Some("api.openai.com"));
         assert_eq!(explicit.key.as_deref(), Some("openai"));
         assert_eq!(explicit.model, "chosen");
+        Ok(())
+    }
+
+    #[test]
+    fn google_key_is_a_fallback_after_service_specific_configuration() -> Result<()> {
+        let google = load(&[("GOOGLE_API_KEY", "alias")])?;
+        assert_eq!(google.service, Service::Gemini);
+        assert_eq!(google.key.as_deref(), Some("alias"));
+        let router = load(&[
+            ("GOOGLE_API_KEY", "alias"),
+            ("OPENROUTER_API_KEY", "router"),
+        ])?;
+        assert_eq!(router.service, Service::OpenRouter);
+        let saved = Config::load_with(
+            None,
+            None,
+            |name| (name == "GOOGLE_API_KEY").then(|| "alias".into()),
+            |service, _| (service == Service::OpenAI).then(|| "saved".into()),
+        )?;
+        assert_eq!(saved.service, Service::OpenAI);
         Ok(())
     }
 

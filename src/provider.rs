@@ -245,7 +245,8 @@ impl Provider {
             .headers()
             .get("content-type")
             .and_then(|s| s.to_str().ok())
-            .is_some_and(|s| s.contains("application/json"));
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
         let mut reply = Reply::default();
 
         if !status.is_success() || is_json {

@@ -337,3 +337,18 @@ fn streamed_windows_newlines_can_cross_deltas() {
     assert_eq!(ok(output), "a\nb\nc�\n");
     server.join().unwrap();
 }
+
+#[test]
+fn accepts_mixed_case_json_content_type_with_parameters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let response = json_response(json!({"choices":[{"message":{"content":"hello"}}]}))
+        .replace("application/json", "Application/JSON; charset=utf-8");
+    let (base, server) = mock(vec![response]);
+    let output = cat(tmp.path())
+        .env("CAT_BASE_URL", base)
+        .args(["run", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(ok(output), "hello\n");
+    server.join().unwrap();
+}

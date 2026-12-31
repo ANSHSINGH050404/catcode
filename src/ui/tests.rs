@@ -786,3 +786,21 @@ fn notices_wait_until_connection_and_model_dialogs_close() -> Result<()> {
     assert!(app.notice_until.unwrap() > Instant::now());
     Ok(())
 }
+
+#[test]
+fn narrow_layout_keeps_complete_shortcuts_and_key_names() -> Result<()> {
+    let mut app = app()?;
+    for width in [56, 60, 64] {
+        assert!(draw(&mut app, width, 24)?.0.contains("/help commands"));
+    }
+    app.agent.provider = Provider::for_test(Service::OpenRouter, "demo");
+    app.fill("/connect");
+    app.key(press(KeyCode::Enter));
+    assert!(
+        draw(&mut app, 44, 24)?
+            .0
+            .contains("OpenRouter key · OPENROUTER_API_KEY")
+    );
+    assert!(draw(&mut app, 32, 24)?.0.contains("OPENROUTER_API_KEY"));
+    Ok(())
+}

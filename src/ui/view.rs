@@ -380,14 +380,27 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
     app.review_visible = app.review.is_some();
 }
 
+fn render_hints(f: &mut Frame, hints: Line<'_>, rect: Rect) {
+    // Use the margins when the normal inset would cut off a shortcut.
+    let width = rect.width.max(hints.width() as u16).min(f.area().width);
+    let x = f.area().x + (f.area().width - width) / 2;
+    f.render_widget(hints, Rect { x, width, ..rect });
+}
+
 fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let Some(keys) = &app.key_input else { return };
     if app.job.is_some() {
         return;
     }
     let theme = app.theme;
-    let width = area.width.min(72);
-    let x = area.x + (area.width - width) / 2;
+    let service = app.agent.provider.service;
+    let label = format!("{} key · {}", service.name(), service.key_name());
+    let width = area
+        .width
+        .max(label.width() as u16 + 4)
+        .min(72)
+        .min(f.area().width);
+    let x = f.area().x + (f.area().width - width) / 2;
     let height = 5.min(area.height);
     let available = prompt_y.saturating_sub(area.y).saturating_sub(1);
     let y = if available >= height {
@@ -396,7 +409,6 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         area.y + area.height.saturating_sub(height) / 2
     };
     let rect = Rect::new(x, y, width, height);
-    let service = app.agent.provider.service;
     let title = format!(" Connect · {} ", service.name());
     f.render_widget(Clear, rect);
     f.render_widget(
@@ -421,7 +433,12 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
         );
     } else {
         f.render_widget(
-            Line::from(format!("{} key · {}", service.name(), service.key_name())).fg(theme.accent),
+            Line::from(if label.width() <= inner.width as usize {
+                label.as_str()
+            } else {
+                service.key_name()
+            })
+            .fg(theme.accent),
             row(inner, 0),
         );
     }
@@ -734,7 +751,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             &theme,
             &[("↑↓", "select"), ("enter", "complete"), ("esc", "close")],
         )
-    } else if area.width < 52 {
+    } else if screen.width < 55 {
         keys(&theme, &[("enter", "send"), ("tab", "mode"), ("/help", "")])
     } else {
         keys(
@@ -747,7 +764,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
             ],
         )
     };
-    f.render_widget(hints, row(prompt, height));
+    render_hints(f, hints, row(prompt, height));
     if let Some(p) = notice {
         f.render_widget(
             p,

@@ -78,7 +78,7 @@ struct Args {
     resume: bool,
 
     /// Resume a project conversation by ID from "cat list"
-    #[arg(long, global = true, value_name = "ID", value_parser = session::parse_id)]
+    #[arg(short, long, global = true, value_name = "ID", value_parser = session::parse_id)]
     session: Option<String>,
 
     /// Keep this session in memory only

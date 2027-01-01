@@ -70,7 +70,9 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 
 Each conversation gets a stable ID when its first turn is saved. IDs follow OpenCode 1.1.3's format with a `ses_` prefix, 12 hexadecimal characters encoding a descending timestamp and counter, and 14 random letters and digits. Open `/sessions` to see IDs, UTC update times and first-prompt previews. Close the list with Esc and enter `/resume ses_4301a9783ffeLY5jurZSV5LC8r` using your own ID. Use `/resume` or `--continue` to reopen the conversation most recently updated in this project.
 
-Run `cat list` to see session IDs and names for the current project, most recently updated first. Each name comes from the first prompt. Line breaks and tabs appear as spaces so each chat fits on one row. Later prompts leave the name unchanged. Older chats may show only the saved preview if their original turn is no longer identifiable.
+Run `cat list` to see session IDs and names for the current project, most recently updated first. Copy an ID and run `cat -s <session_id>` to resume that chat. The long form `cat --session <session_id>` also works.
+
+Each name comes from the first prompt. Line breaks and tabs appear as spaces so each chat fits on one row. Later prompts leave the name unchanged. Older chats may show only the saved preview if their original turn is no longer identifiable.
 
 ```text
 session_id                      name
@@ -82,7 +84,7 @@ In PowerShell, `cat` is an alias for `Get-Content`. Use the executable path belo
 
 ```powershell
 .\target\release\cat.exe list
-.\target\release\cat.exe --session ses_4301a9783ffeLY5jurZSV5LC8r
+.\target\release\cat.exe -s ses_4301a9783ffeLY5jurZSV5LC8r
 .\target\release\cat.exe run --session ses_4301a9783ffeLY5jurZSV5LC8r "Continue the review"
 ```
 

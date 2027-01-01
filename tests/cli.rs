@@ -527,7 +527,7 @@ fn lists_and_resumes_project_sessions_by_id_without_persisting_no_save_turns() {
         list.starts_with(second) && list.contains("one") && list.contains("two"),
         "{list}"
     );
-    run(&["run", "--session", first, "go back"]);
+    run(&["-s", first, "run", "go back"]);
     let snapshot = fs::read(&database).unwrap();
     run(&["run", "--no-save", "secret"]);
     assert_eq!(fs::read(&database).unwrap(), snapshot);
@@ -547,12 +547,14 @@ fn lists_and_resumes_project_sessions_by_id_without_persisting_no_save_turns() {
         "{list}"
     );
     assert!(!root.join("data/sessions").exists());
-    let missing = cat(root)
-        .args(["run", "--session", SAMPLE_ID, "missing"])
-        .output()
-        .unwrap();
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("No saved session"));
+    for args in [
+        &["-s", SAMPLE_ID][..],
+        &["run", "--session", SAMPLE_ID, "missing"],
+    ] {
+        let missing = cat(root).args(args).output().unwrap();
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("No saved session"));
+    }
 }
 
 #[test]

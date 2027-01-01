@@ -531,11 +531,7 @@ impl App {
                     }
                 }
                 KeyCode::Backspace if picker.invalid_query => picker.invalid_query = false,
-                KeyCode::Backspace => {
-                    if picker.query.pop().is_some() {
-                        changed = true;
-                    }
-                }
+                KeyCode::Backspace => changed = picker.query.pop().is_some(),
                 KeyCode::Enter | KeyCode::Tab if key.modifiers.is_empty() && press => {
                     if picker.invalid_query || picker.selection_pending_draw {
                         return;

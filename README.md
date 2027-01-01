@@ -186,4 +186,19 @@ cargo test --locked --all-targets
 
 The tests use temporary projects, Ratatui's test backend, and a loopback HTTP server. They need no provider account.
 
+## CI and releases
+
+The [GitHub Actions workflow](.github/workflows/ci.yml) checks formatting on Linux and runs Clippy and the full test suite on Linux x86-64, Windows x86-64 and macOS arm64 for every branch push and pull request.
+
+To try a release build without publishing, select **Actions → CI and release → Run workflow**. Download the three artifacts from the completed run. Each contains a platform archive with the executable, README and license.
+
+To publish, commit the intended package version in `Cargo.toml` and the updated `Cargo.lock`. Push a matching `vMAJOR.MINOR.PATCH` tag on that commit. This example publishes version `0.1.0`.
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tag run checks each executable's version and waits for every platform to pass before publishing the archives and `SHA256SUMS` to GitHub Releases. A branch push never publishes a release.
+
 Derived from OpenCode under the [MIT license](LICENSE).

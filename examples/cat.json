@@ -1,0 +1,19 @@
+{
+  "agents": {
+    "tester": {
+      "description": "Find the smallest regression test for a change",
+      "prompt": "Trace the behavior to its tests. Suggest a minimal failing case, a file for the test and the command to run it."
+    }
+  },
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "{write,edit}", "command": "git diff --check", "timeoutSeconds": 10 }
+    ]
+  },
+  "mcpServers": {
+    "demo": {
+      "command": "python",
+      "args": ["-I", "-u", "examples/mcp_demo.py"]
+    }
+  }
+}

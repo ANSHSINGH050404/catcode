@@ -25,8 +25,9 @@ use tokio::time::{Instant, interval};
 
 use crate::{
     agent::{Agent, Job, Mode, Update},
-    provider::{Model, Provider, Service, valid_model},
+    provider::{Function, Model, Provider, Service, valid_model},
     session::{Session, Store, Turn},
+    tasks::Tasks,
     theme::{Theme, ThemeStore},
     tools::Review,
 };
@@ -63,6 +64,8 @@ pub async fn open(
         app.submit();
     }
     let mut tick = interval(Duration::from_millis(32));
+    let mut background = interval(Duration::from_millis(250));
+    background.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
     loop {
@@ -72,7 +75,7 @@ pub async fn open(
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         if app.key(key) { break; }
                     }
-                    Event::Paste(text) if app.job.is_none() && !app.help && app.review.is_none() => app.paste(&text),
+                    Event::Paste(text) if app.job.is_none() && !app.help && app.panel.is_none() && app.review.is_none() => app.paste(&text),
                     Event::Resize(_,_) => app.review_visible = false,
                     _ => continue,
                 }
@@ -89,6 +92,10 @@ pub async fn open(
             }
             result = App::model_list(&mut app.picker) => {
                 app.listed_models(result);
+                dirty = true;
+            }
+            _ = background.tick(), if app.running > 0 => {
+                app.refresh_tasks();
                 dirty = true;
             }
             _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) || app.notice_until.is_some() => {
@@ -108,6 +115,14 @@ pub async fn open(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Panel {
+    Agents,
+    Hooks,
+    Mcp,
+    Tasks(Option<u64>),
+}
+
 struct App {
     agent: Agent,
     session: Session,
@@ -123,6 +138,9 @@ struct App {
     review: Option<Review>,
     review_visible: bool,
     help: bool,
+    panel: Option<Panel>,
+    tasks: Tasks,
+    running: usize,
     theme: Theme,
     theme_store: Option<ThemeStore>,
     notice: Option<String>,
@@ -144,13 +162,14 @@ fn prompt_history(session: &Session) -> Editor {
 
 impl App {
     fn new(
-        agent: Agent,
+        mut agent: Agent,
         session: Session,
         store: Option<Store>,
         theme: Theme,
         theme_store: Option<ThemeStore>,
     ) -> Self {
         let editor = prompt_history(&session);
+        let tasks = agent.tasks.get_or_insert_default().clone();
         Self {
             agent,
             session,
@@ -166,6 +185,9 @@ impl App {
             review: None,
             review_visible: false,
             help: false,
+            panel: None,
+            tasks,
+            running: 0,
             theme,
             theme_store,
             notice: None,
@@ -234,7 +256,30 @@ impl App {
             let arg = arg.trim();
             match cmd.to_ascii_lowercase().as_str() {
                 "/help" => self.help = true,
+                "/agents" => self.panel = Some(Panel::Agents),
+                "/mcp" => self.panel = Some(Panel::Mcp),
+                "/hooks" => self.panel = Some(Panel::Hooks),
+                "/tasks" if arg.is_empty() => self.panel = Some(Panel::Tasks(None)),
+                "/tasks" => match arg.trim_start_matches('#').parse() {
+                    Ok(id) => self.panel = Some(Panel::Tasks(Some(id))),
+                    Err(_) => self.notify_error("Use /tasks or /tasks ID"),
+                },
+                "/cancel" => match arg
+                    .trim_start_matches('#')
+                    .parse::<u64>()
+                    .context("Use /cancel ID")
+                    .and_then(|id| self.tasks.cancel(id))
+                {
+                    Ok(message) => {
+                        self.running = self.tasks.running();
+                        self.notify(message);
+                    }
+                    Err(error) => self.notify_error(error.to_string()),
+                },
+                action @ ("/agent" | "/bg-agent" | "/bg") => self.action(action, arg),
                 "/new" => {
+                    self.tasks.clear();
+                    self.running = 0;
                     self.session = Session::default();
                     self.interrupted = None;
                 }
@@ -246,6 +291,8 @@ impl App {
                         .and_then(Store::load)
                     {
                         Ok(session) => {
+                            self.tasks.clear();
+                            self.running = 0;
                             self.session = session;
                             self.interrupted = None;
                             self.editor = prompt_history(&self.session);
@@ -295,6 +342,94 @@ impl App {
         );
     }
 
+    fn action(&mut self, action: &str, arg: &str) {
+        if self.agent.mode == Mode::Plan {
+            self.notify_error("Plan mode is read-only. Use /build for tasks and subagents.");
+            return;
+        }
+        let (title, name, args) = if action == "/bg" {
+            if arg.is_empty() {
+                self.notify_error("Use /bg COMMAND");
+                return;
+            }
+            (
+                "Background command".into(),
+                "shell",
+                serde_json::json!({"command":arg,"background":true}),
+            )
+        } else {
+            let Some((agent, prompt)) = arg.split_once(char::is_whitespace) else {
+                self.notify_error(format!("Use {action} NAME PROMPT · /agents lists profiles"));
+                return;
+            };
+            (
+                format!("{action} {arg}"),
+                "subagent",
+                serde_json::json!({"agent":agent,"prompt":prompt,"background":action=="/bg-agent"}),
+            )
+        };
+        self.interrupted = None;
+        self.started = Instant::now();
+        self.job = Some(self.agent.action(
+            title,
+            Function {
+                name: name.into(),
+                arguments: args.to_string(),
+            },
+        ));
+    }
+
+    fn refresh_tasks(&mut self) {
+        self.running = self.tasks.running();
+        let notices = self.tasks.notifications();
+        if !notices.is_empty() {
+            self.notify(notices.join("\n"));
+        }
+    }
+
+    fn panel_text(&self, panel: Panel) -> (String, String) {
+        let config = &self.agent.extensions;
+        let configured = |s: String| {
+            if s.is_empty() {
+                "None configured. Start cat with --config PATH to load a trusted JSON file.".into()
+            } else {
+                s
+            }
+        };
+        match panel {
+            Panel::Agents => (
+                "Subagents".into(),
+                format!(
+                    "{}\n\n/agent NAME PROMPT\n/bg-agent NAME PROMPT  ·  read-only profiles",
+                    config.profiles()
+                ),
+            ),
+            Panel::Mcp => (
+                "MCP servers · last discovery".into(),
+                configured(
+                    config
+                        .mcp_servers
+                        .iter()
+                        .map(|(name, server)| server.summary(name))
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                ),
+            ),
+            Panel::Hooks => ("Build hooks".into(), configured(config.hooks.summary())),
+            Panel::Tasks(None) => (
+                "Background tasks".into(),
+                format!(
+                    "{}\n\n/tasks ID  ·  inspect output\n/cancel ID  ·  stop task\n/bg COMMAND  ·  run after review",
+                    self.tasks.list()
+                ),
+            ),
+            Panel::Tasks(Some(id)) => (
+                format!("Task #{id}"),
+                self.tasks.output(id).unwrap_or_else(|e| e.to_string()),
+            ),
+        }
+    }
+
     fn apply_theme(&mut self, theme: Theme) {
         self.theme = theme;
         let saved = self
@@ -325,6 +460,9 @@ impl App {
     }
 
     fn update(&mut self, update: Update) {
+        if matches!(update, Update::Tool { .. } | Update::Finished(_)) {
+            self.refresh_tasks();
+        }
         match update {
             Update::Notice(message) => self.notify(message),
             Update::Review(review) => {
@@ -362,7 +500,7 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && key.code == KeyCode::Char('c');
         let press = key.kind == KeyEventKind::Press;
-        let overlay = self.review.is_some() || self.help;
+        let overlay = self.review.is_some() || self.help || self.panel.is_some();
         if !overlay && self.job.is_none() {
             if self.key_input.is_some() {
                 self.connection_key(key);
@@ -392,6 +530,12 @@ impl App {
                 }
                 if key.code == KeyCode::Enter && key.modifiers.is_empty() && press {
                     self.complete();
+                    if matches!(
+                        self.editor.text.as_str(),
+                        "/agent " | "/bg " | "/bg-agent " | "/cancel "
+                    ) {
+                        return false;
+                    }
                 }
             }
         }
@@ -414,9 +558,10 @@ impl App {
             }
             _ => (),
         }
-        if self.help {
+        if self.help || self.panel.is_some() {
             if interrupt || matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                 self.help = false;
+                self.panel = None;
                 self.scroll = 0;
             }
             return false;

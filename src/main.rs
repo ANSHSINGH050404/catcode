@@ -1,7 +1,12 @@
 mod agent;
+mod extensions;
+mod mcp;
 mod provider;
 mod session;
 mod shell;
+mod tasks;
+#[cfg(test)]
+mod test_server;
 mod theme;
 mod tools;
 mod ui;
@@ -32,6 +37,10 @@ use workspace::Workspace;
     after_help = "Type / in the TUI to pick a provider, model or theme, or /connect to save an API key.\nSet GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY, or configure CAT_BASE_URL.\nUse cat run --help for one-shot prompts."
 )]
 struct Args {
+    /// Trusted JSON file with agent profiles, hooks and MCP servers. Build may run its commands.
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
     /// Working directory for this project
     #[arg(value_name = "PROJECT")]
     project: Option<PathBuf>,
@@ -138,6 +147,8 @@ async fn start(args: Args) -> Result<()> {
         workspace,
         provider: Provider::new(args.provider, args.model)?,
         mode: args.agent.unwrap_or_default(),
+        extensions: extensions::Extensions::load(args.config.as_deref())?.into(),
+        tasks: None,
     };
     if let Some(Command::Run { message, files }) = args.command {
         ensure!(
@@ -208,7 +219,7 @@ async fn run(
                 output.flush()?;
                 line_open = !text.ends_with('\n');
             }
-            Update::Notice(message) => eprintln!("· {message}"),
+            Update::Notice(message) => eprintln!("· {}", display_text(&message)),
             Update::Working(label) => {
                 if line_open {
                     writeln!(output)?;

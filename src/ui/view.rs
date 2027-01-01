@@ -82,6 +82,8 @@ fn location(f: &mut Frame, rect: Rect, app: &App, home: bool) {
         .unwrap_or(path);
     let label = if app.scroll > 0 {
         format!("↑ {} lines", app.scroll)
+    } else if app.running > 0 {
+        format!("{} running · /tasks", app.running)
     } else if app.store.is_none() {
         "in memory".to_owned()
     } else {
@@ -305,6 +307,13 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
                 &[("y", "allow once"), ("n", "deny"), ("esc", "stop")],
             ),
         )
+    } else if let Some(panel) = app.panel {
+        let (title, body) = app.panel_text(panel);
+        let lines = body
+            .lines()
+            .map(|s| Line::from(display_text(s).replace('\t', "    ")).fg(theme.text))
+            .collect();
+        (title, lines, keys(&theme, &[("esc", "close")]))
     } else {
         let lines = vec![
             Line::from("Conversation").fg(theme.success).bold(),
@@ -368,6 +377,33 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
             Line::default(),
             Line::from(
                 "Plan only reads project files. Build asks before each change or command. Approved commands run with your account's access.",
+            ),
+            Line::default(),
+            Line::from("Build tools").fg(theme.success).bold(),
+            keys(
+                &theme,
+                &[("/agents", "profiles"), ("/agent NAME PROMPT", "delegate")],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/bg COMMAND", "run in background"),
+                    ("/bg-agent NAME PROMPT", "delegate in background"),
+                ],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/tasks [ID]", "list or inspect"),
+                    ("/cancel ID", "stop task"),
+                ],
+            ),
+            keys(
+                &theme,
+                &[
+                    ("/mcp", "servers and tools"),
+                    ("/hooks", "configured hooks"),
+                ],
             ),
         ];
         (
@@ -685,7 +721,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         screen.width - outer_x * 2,
         screen.height - 2,
     );
-    if app.help || app.review.is_some() {
+    if app.help || app.panel.is_some() || app.review.is_some() {
         overlay(f, centered(main, 104), app);
         toast(f, main, app);
         return;

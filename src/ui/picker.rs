@@ -19,6 +19,14 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/resume", "Open the last saved conversation"),
     ("/plan", "Explore in read-only mode"),
     ("/build", "Allow changes after review"),
+    ("/agent", "Run a subagent · NAME PROMPT"),
+    ("/agents", "List subagent profiles"),
+    ("/bg", "Start a background command"),
+    ("/bg-agent", "Start a read-only subagent · NAME PROMPT"),
+    ("/tasks", "List tasks or inspect one by ID"),
+    ("/cancel", "Stop a background task by ID"),
+    ("/mcp", "Show MCP servers and tools"),
+    ("/hooks", "Show configured build hooks"),
     ("/help", "Show keyboard shortcuts"),
     ("/quit", "Exit cat"),
 ];
@@ -226,7 +234,12 @@ impl Picker {
     fn completion(&self) -> Option<String> {
         let label = &self.items.get(self.selected)?.label;
         Some(match self.menu {
-            Menu::Commands if matches!(label.as_str(), "/model" | "/provider" | "/theme") => {
+            Menu::Commands
+                if matches!(
+                    label.as_str(),
+                    "/model" | "/provider" | "/theme" | "/agent" | "/bg" | "/bg-agent" | "/cancel"
+                ) =>
+            {
                 format!("{label} ")
             }
             Menu::Commands => label.clone(),

@@ -8,6 +8,8 @@ fn app() -> Result<App> {
         provider: Provider::for_test(crate::provider::Service::OpenAI, "test-model"),
         workspace: Workspace::open(std::path::Path::new("."))?,
         mode: Mode::Build,
+        extensions: crate::extensions::Extensions::load(None)?.into(),
+        tasks: None,
     };
     Ok(App::new(
         agent,
@@ -1055,5 +1057,80 @@ async fn incomplete_model_list_never_replaces_a_working_catalog() -> Result<()> 
     let screen = draw(&mut app, 80, 24)?.0;
     assert!(screen.contains("Could not list models") && !screen.contains("partial"));
     assert_eq!(app.model_cache[&Service::Custom], [model("saved", None)]);
+    Ok(())
+}
+
+#[test]
+fn build_command_panels_and_plan_restrictions() -> Result<()> {
+    let mut app = app()?;
+    for (cmd, expected) in [
+        ("/agents", "explore"),
+        ("/mcp", "MCP servers"),
+        ("/hooks", "Build hooks"),
+        ("/tasks", "No background tasks"),
+    ] {
+        type_text(&mut app, cmd);
+        app.key(press(KeyCode::Enter));
+        let screen = draw(&mut app, 80, 24)?.0;
+        assert!(screen.contains(expected), "{screen}");
+        app.key(press(KeyCode::Esc));
+        assert!(app.panel.is_none());
+    }
+    app.fill("/agent");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.editor.text, "/agent ");
+    app.agent.mode = Mode::Plan;
+    for cmd in [
+        "/agent build hello",
+        "/bg echo denied",
+        "/bg-agent review test",
+    ] {
+        app.fill(cmd);
+        app.key(press(KeyCode::Enter));
+        assert!(app.job.is_none());
+        assert!(app.notice_error);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn starts_a_reviewed_background_command_and_shows_output() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.agent.workspace = Workspace::open(dir.path())?;
+    for allow in [false, true] {
+        app.fill("/bg echo hello");
+        app.key(press(KeyCode::Enter));
+        while let Some(job) = &mut app.job {
+            let update = job.next().await;
+            app.update(update);
+            if app.review.is_some() {
+                let screen = draw(&mut app, 90, 24)?.0;
+                assert!(screen.contains("echo hello"));
+                assert_eq!(app.tasks.running(), 0);
+                app.key(press(KeyCode::Char(if allow { 'y' } else { 'n' })));
+            }
+        }
+        if !allow {
+            assert!(app.tasks.output(1).is_err());
+        }
+    }
+    let result = app.tasks.wait(1, 10).await?;
+    assert!(
+        result.contains("completed") && result.matches("hello").count() >= 2,
+        "{result}"
+    );
+    app.refresh_tasks();
+    app.fill("/tasks 1");
+    app.key(press(KeyCode::Enter));
+    assert!(draw(&mut app, 90, 24)?.0.contains("completed"));
+    app.key(press(KeyCode::Esc));
+    app.tasks.start("idle".into(), |_| std::future::pending())?;
+    app.fill("/cancel 2");
+    app.key(press(KeyCode::Enter));
+    assert!(app.tasks.output(2)?.contains("cancelled"));
+    app.fill("/new");
+    app.key(press(KeyCode::Enter));
+    assert!(app.tasks.output(1).is_err());
     Ok(())
 }

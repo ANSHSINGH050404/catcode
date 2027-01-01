@@ -2,7 +2,7 @@ use std::{io, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::timeout,
 };
@@ -38,13 +38,25 @@ fn command(script: &str) -> Command {
 #[cfg(not(windows))]
 fn command(script: &str) -> Command {
     let mut cmd = Command::new("/bin/sh");
-    cmd.process_group(0).args(["-c", script]);
+    cmd.args(["-c", script]);
     cmd
 }
 
 // Cancelling the task drops the guard before the shell handle. Terminate the
 // command's children as well as the shell, which might just be waiting for them.
-struct Running(Option<u32>);
+pub struct Running(pub Option<u32>);
+
+pub fn prepare(cmd: &mut Command, root: &Path) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.current_dir(root)
+        .env_remove("CAT_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env_remove("OPENROUTER_API_KEY")
+        .kill_on_drop(true);
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -60,41 +72,86 @@ impl Drop for Running {
     }
 }
 
-async fn capture(mut stream: impl AsyncRead + Unpin) -> io::Result<String> {
+async fn capture(
+    mut stream: impl AsyncRead + Unpin,
+    log: Option<&crate::tasks::Log>,
+) -> io::Result<String> {
     let mut bytes = Vec::new();
-    (&mut stream)
-        .take(MAX_OUTPUT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    // Drain remaining output so a noisy child cannot block on its pipe.
-    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    let mut buf = [0; 4096];
+    // Keep draining both pipes after the result limit. A live task keeps the tail.
+    loop {
+        let n = stream.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if let Some(log) = log {
+            log.append(&buf[..n]);
+        }
+        bytes.extend_from_slice(&buf[..n.min(MAX_OUTPUT + 1 - bytes.len())]);
+    }
     Ok(limited(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub async fn run(root: &Path, script: &str) -> Result<String> {
-    let mut child = command(script)
-        .current_dir(root)
-        .env_remove("CAT_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("GEMINI_API_KEY")
-        .env_remove("GOOGLE_API_KEY")
-        .env_remove("OPENROUTER_API_KEY")
-        .stdin(Stdio::null())
+    execute(root, script, None, 120, None).await
+}
+
+pub async fn hook(root: &Path, script: &str, input: &[u8], seconds: u64) -> Result<String> {
+    execute(root, script, Some(input), seconds, None).await
+}
+
+pub async fn background(root: &Path, script: &str, log: &crate::tasks::Log) -> Result<String> {
+    execute(root, script, None, 3600, Some(log)).await
+}
+
+async fn execute(
+    root: &Path,
+    script: &str,
+    input: Option<&[u8]>,
+    seconds: u64,
+    log: Option<&crate::tasks::Log>,
+) -> Result<String> {
+    let mut cmd = command(script);
+    prepare(&mut cmd, root);
+    let mut child = cmd
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .context("Could not start the shell")?;
     let mut running = Running(child.id());
     let stdout = child.stdout.take().context("Missing stdout")?;
     let stderr = child.stderr.take().context("Missing stderr")?;
-    let (status, out, err) = timeout(Duration::from_secs(120), async {
-        tokio::try_join!(child.wait(), capture(stdout), capture(stderr))
+    let stdin = child.stdin.take();
+    let write = async move {
+        if let (Some(mut stream), Some(input)) = (stdin, input)
+            && let Err(error) = stream.write_all(input).await
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return Err(error);
+        }
+        Ok(())
+    };
+    let (status, out, err, ()) = timeout(Duration::from_secs(seconds), async {
+        tokio::try_join!(
+            child.wait(),
+            capture(stdout, log),
+            capture(stderr, log),
+            write
+        )
     })
     .await
-    .context("Command timed out after 120 seconds")??;
+    .with_context(|| format!("Command timed out after {seconds} seconds"))??;
     // wait() has already reaped a command that finished normally.
     running.0 = None;
+    if log.is_some() {
+        ensure!(status.success(), "{status}");
+        return Ok(status.to_string());
+    }
     // An unsuccessful build can print pages of progress before its short
     // diagnostic. Keep stderr first when the two streams compete for space.
     let output = if !status.success() && !err.is_empty() {
@@ -137,7 +194,7 @@ mod tests {
     #[tokio::test]
     async fn limits_output_without_leaving_the_pipe_blocked() -> Result<()> {
         let bytes = vec![b'x'; MAX_OUTPUT * 10];
-        let out = capture(bytes.as_slice()).await?;
+        let out = capture(bytes.as_slice(), None).await?;
         assert!(out.ends_with("[Output truncated]"));
         assert!(out.len() < MAX_OUTPUT + 30);
         Ok(())

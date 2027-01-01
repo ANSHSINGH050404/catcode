@@ -300,7 +300,7 @@ impl Provider {
         &self,
         messages: &[Value],
         tools: &[Value],
-        tx: &Sender<Update>,
+        tx: Option<&Sender<Update>>,
     ) -> Result<Reply> {
         let mut body = json!({"model": self.model, "messages": messages, "stream": true});
         if !tools.is_empty() {
@@ -412,7 +412,7 @@ impl Reply {
         position
     }
 
-    async fn push(&mut self, packet: Value, tx: &Sender<Update>) -> Result<()> {
+    async fn push(&mut self, packet: Value, tx: Option<&Sender<Update>>) -> Result<()> {
         let Some(choice) = packet["choices"].get(0) else {
             // Usage-only packets have an empty choices array.
             return Ok(());
@@ -436,9 +436,11 @@ impl Reply {
         }
         if let Some(text) = data["content"].as_str().filter(|t| !t.is_empty()) {
             self.text.push_str(text);
-            tx.send(Update::Text(text.into()))
-                .await
-                .context("Request cancelled")?;
+            if let Some(tx) = tx {
+                tx.send(Update::Text(text.into()))
+                    .await
+                    .context("Request cancelled")?;
+            }
         }
         if let Some(calls) = data["tool_calls"].as_array() {
             for (i, item) in calls.iter().enumerate() {
@@ -550,7 +552,7 @@ mod tests {
             ]}),
         ] {
             reply
-                .push(json!({"choices":[{"delta":delta}]}), &tx)
+                .push(json!({"choices":[{"delta":delta}]}), Some(&tx))
                 .await?;
         }
         reply.validate()?;
@@ -572,7 +574,10 @@ mod tests {
             for (name, args) in names.into_iter().zip(["{\"filePath\":", "\"sample\"}"]) {
                 let call = json!({"id":"a","index":0,"function":{"name":name,"arguments":args}});
                 reply
-                    .push(json!({"choices":[{"delta":{"tool_calls":[call]}}]}), &tx)
+                    .push(
+                        json!({"choices":[{"delta":{"tool_calls":[call]}}]}),
+                        Some(&tx),
+                    )
                     .await?;
             }
             reply.validate()?;
@@ -591,7 +596,7 @@ mod tests {
         let mut reply = Reply::default();
         assert!(
             reply
-                .push(json!({"choices":[{"finish_reason":"length"}]}), &tx)
+                .push(json!({"choices":[{"finish_reason":"length"}]}), Some(&tx))
                 .await
                 .is_err()
         );
@@ -633,7 +638,7 @@ mod tests {
             json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"lib.rs\"}"}}]}),
         ] {
             reply
-                .push(json!({"choices": [{"delta": delta}]}), &tx)
+                .push(json!({"choices": [{"delta": delta}]}), Some(&tx))
                 .await?;
         }
         reply.validate()?;

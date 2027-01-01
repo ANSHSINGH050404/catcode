@@ -42,6 +42,39 @@ fn json_response(body: Value) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}")
 }
 
+#[test]
+fn config_is_explicit_and_rejects_invalid_rules_before_contacting_a_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = root.join("cat.json");
+    for invalid in [
+        json!({"hooks":{"PreToolUse":[{"command":"echo test","matcher":"["}]}}),
+        json!({"hooks":{"Stop":[{"command":"echo test","timeoutSeconds":0}]}}),
+        json!({"mcpServers":{"bad":{"url":"http://example.com/mcp"}}}),
+        json!({"mcpServers":{"bad":{"url":"https://example.com","command":"echo"}}}),
+        json!({"agents":{"bad name":{"prompt":"test","description":"test"}}}),
+        json!({"typo":true}),
+    ] {
+        fs::write(&config, invalid.to_string()).unwrap();
+        let out = cat(root)
+            .args(["run", "--config", "cat.json", "hello"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("Set OPENAI_API_KEY"));
+    }
+    let (base, server) = mock(vec![json_response(
+        json!({"choices":[{"message":{"content":"ok"}}]}),
+    )]);
+    let out = cat(root)
+        .env("CAT_BASE_URL", base)
+        .args(["run", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(ok(out).trim(), "ok");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
 fn stream(data: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{data}")
 }

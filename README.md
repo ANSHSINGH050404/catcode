@@ -2,7 +2,7 @@
 
 A terminal coding assistant written in Rust with Ratatui. `cat` brings the core OpenCode 1.1.3 terminal workflow into one executable. It streams responses, explores a project, and asks you to review changes and shell commands.
 
-The app talks directly to one OpenAI-compatible Chat Completions endpoint, with presets for OpenAI, Gemini, OpenRouter, or a custom local server. It has no built-in MCP, plug-in loader, language server, background service, or JavaScript runtime.
+The app talks directly to one OpenAI-compatible Chat Completions endpoint, with presets for OpenAI, Gemini, OpenRouter, or a custom local server. Build mode supports subagents, background jobs, MCP tools and shell hooks.
 
 ## Start on Windows
 
@@ -57,9 +57,76 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/model [NAME]` | Search or set the model for this session |
 | `/theme [NAME]` | Pick or switch the color theme |
 | `/new` · `/resume` | Start fresh · reopen the last saved conversation |
+| `/agents` · `/agent NAME PROMPT` | List profiles · run a subagent |
+| `/bg-agent NAME PROMPT` · `/bg COMMAND` | Start a read-only subagent · review and start a shell command |
+| `/tasks [ID]` · `/cancel ID` | List tasks or inspect output · cancel a task |
+| `/mcp` · `/hooks` | Show the last server discovery and configured hooks |
 | `/help` · `/quit` | Show controls · exit |
 
 `/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
+
+## Subagents and background work
+
+In Build, try these commands in the TUI. Use the actual task ID shown by `/tasks`.
+
+```text
+/agent explore Trace how the CLI chooses a provider
+/bg-agent review Review the tool approval flow for regressions
+/bg cargo test --locked --all-targets
+/tasks
+/tasks 1
+/cancel 2
+```
+
+The model can also delegate with `subagent`. Each subagent gets the same provider, model, project and root instructions, a fresh file-read cache, and just its assigned prompt. The parent receives the final report. `explore` and `review` are read-only. Foreground `build` can propose edits and commands with the usual approvals. Each subagent has six tool rounds and cannot delegate, launch jobs or use MCP. A parent turn can delegate six times. Subagents make additional provider requests.
+
+Commands and read-only subagents can run across turns in the TUI. The model can set `background: true` on `shell` or `subagent`, use `task_list` and `task_output` (optional `waitSeconds` up to 30), and request `task_cancel` with review. The task list shows the first line of each command or assignment. Build can request task details including output, so keep secrets out of commands. Use `/tasks ID` for live output, status and results. The TUI keeps up to four active jobs and 32 tasks in memory, with about 32 KiB of output per task. Background commands time out after an hour.
+
+Esc stops the foreground turn. Started background work continues until completion, cancellation, `/new`, a successful `/resume` or exit. Stopping work leaves completed changes in place. Switching to Plan prevents new model actions beyond file inspection. It leaves already running tasks alone. Background jobs are unavailable in one-shot mode.
+
+## Trusted extensions
+
+Subagents and background jobs work out of the box. Pass `--config PATH` to enable custom profiles, MCP servers or hooks. The file is read once at startup. No project config is loaded automatically. **Only load a file you trust in a project you trust.** Passing the flag authorizes the listed programs to run automatically in Build with your account's permissions and the project as their working directory. Use absolute paths to trusted programs and scripts for shared configurations. Plan and redirected `cat run` never launch hooks or MCP servers.
+
+### Try the local demo
+
+From this repository's root, inspect [the sample config](examples/cat.json) and [the local MCP server](examples/mcp_demo.py), then launch with Python 3 available as `python` and Git on your path. These dependencies are specific to the example.
+
+```powershell
+.\target\release\cat.exe --config examples/cat.json
+```
+
+Ask “Use the demo MCP tool to count words in 'a quiet cat'.” Check the arguments before pressing **y**. The expected result is three words and eleven characters. Open `/mcp` after the turn to see the tool name. Try `/agent tester Suggest a test for Plan mode`. The example also runs `git diff --check` after edit and write attempts.
+
+### MCP servers
+
+Use `mcpServers` in the JSON file. Each entry accepts an executable with an optional argument array for stdio, or an HTTPS URL with an optional bearer token environment variable for Streamable HTTP. Loopback HTTP is accepted for local development. Replace these example locations with your own.
+
+```json
+{
+  "mcpServers": {
+    "local": { "command": "/path/to/server", "args": ["--stdio"] },
+    "docs": { "url": "https://docs.example.com/mcp", "bearerEnv": "DOCS_TOKEN" }
+  }
+}
+```
+
+At the start of each main Build conversation turn, cat initializes the servers, lists their tools across pages, and sends the tool descriptions and schemas to the model. The model sees aliases like `mcp__demo__text_stats`. You review the server, original tool name and arguments before each call. The model receives text and structured results. Image and audio blocks are omitted. Discovery failures are shown separately so other tools remain available. Sessions are closed after the turn. The client supports [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) over [stdio and Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), with a maximum of 100 tools across 16 servers. Resources, prompts and interactive OAuth are outside this implementation.
+
+### Hooks and custom profiles
+
+Add entries under `agents` with a `description`, a `prompt`, and optionally `"writable": true` for a foreground Build profile. A configured name overrides a built-in profile. Agent and server names accept 1–32 ASCII letters, digits, underscores or hyphens.
+
+Hooks run in order using PowerShell on Windows or `/bin/sh` on Unix. Each receives one UTF-8 JSON line on stdin with `hook_event_name`, `cwd`, `agent` (null for the parent) and the fields below. Treat all event data as untrusted. Never evaluate it as a script.
+
+| Event | Extra fields | Failure behavior |
+| --- | --- | --- |
+| `UserPromptSubmit` | `prompt` including attached text | Stops the turn before contacting the model |
+| `PreToolUse` | `tool_name`, `tool_input` | Blocks the action before review |
+| `PostToolUse` | Tool fields plus `success`, `tool_response` | Reports a warning and preserves the result |
+| `Stop` | `success`, `answer` | Reports a warning after the model loop ends |
+
+Each hook needs a `command`. Tool hooks accept an optional glob `matcher` such as `{edit,write}` or `mcp__docs__*`. The default timeout is 10 seconds. Set `timeoutSeconds` from 1 to 120 to change it. A timeout, spawn error or nonzero exit fails the hook and skips later hooks for that event. Successful stdout is ignored. A failing pre-hook's diagnostic may reach the model. Background launch hooks describe starting the job. Abrupt cancellation can skip completion hooks.
 
 ## One-shot prompts
 

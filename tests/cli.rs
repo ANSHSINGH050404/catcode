@@ -420,6 +420,22 @@ fn reports_refusals_separately_from_empty_answers() {
     server.join().unwrap();
 }
 
+#[test]
+fn update_help_and_flag_validation_do_not_open_a_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let help = ok(cat(tmp.path()).args(["update", "--help"]).output().unwrap());
+    assert!(help.contains("--check") && help.contains("--rollback"));
+    for args in [
+        ["update", "--check", "--rollback"],
+        ["--continue", "update", "--check"],
+        ["update", "--no-save", "--check"],
+    ] {
+        let result = cat(tmp.path()).args(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(2));
+    }
+    assert!(!tmp.path().join("data").exists());
+}
+
 const SAMPLE_ID: &str = "ses_4301a9784ffeBcGOubQ7O2HF77";
 
 fn listed_sessions(output: &str) -> Vec<(&str, &str)> {

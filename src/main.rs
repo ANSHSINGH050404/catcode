@@ -18,6 +18,7 @@ mod test_server;
 mod theme;
 mod tools;
 mod ui;
+mod update;
 mod workspace;
 
 use std::{
@@ -91,6 +92,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Update this executable from the latest stable GitHub release
+    Update(update::Options),
+
     /// Show session IDs and first prompts for this project, newest first
     List,
 
@@ -136,6 +140,7 @@ async fn main() -> ExitCode {
         (args.no_save, "--no-save"),
         (matches!(args.command, Some(Command::List)), "list"),
         (matches!(args.command, Some(Command::Sessions)), "sessions"),
+        (matches!(args.command, Some(Command::Update(_))), "update"),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag));
@@ -157,6 +162,10 @@ async fn main() -> ExitCode {
 }
 
 async fn start(args: Args) -> Result<()> {
+    // Updating must also work with a missing provider or a broken session database.
+    if let Some(Command::Update(options)) = args.command {
+        return update::run(options).await;
+    }
     let theme_store = theme::ThemeStore::discover();
     let theme = theme::resolve(args.theme.as_deref(), theme_store.as_ref())?;
     let workspace = Workspace::open(args.project.as_deref().unwrap_or(Path::new(".")))?;

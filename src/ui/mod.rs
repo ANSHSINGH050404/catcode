@@ -63,6 +63,12 @@ pub async fn open(
     execute!(io::stdout(), EnableBracketedPaste)?;
     let mut events = EventStream::new();
     let mut app = App::new(agent, session, store, theme, theme_store);
+    // A background check may finish while a review is open. Wait for an
+    // idle screen before showing the hint, and skip it entirely in --no-save.
+    let mut update_check = app
+        .store
+        .is_some()
+        .then(|| tokio::spawn(crate::update::notice()));
     if let Some(prompt) = prompt {
         app.editor.insert(&prompt);
         app.submit();
@@ -99,6 +105,16 @@ pub async fn open(
             result = App::model_list(&mut app.picker) => {
                 app.listed_models(result);
                 dirty = true;
+            }
+            result = async { update_check.as_mut().unwrap().await },
+                if update_check.is_some() && app.job.is_none() && app.notice.is_none()
+                    && app.panel.is_none() && app.review.is_none() && app.picker.is_none()
+                    && app.key_input.is_none() && !app.help => {
+                update_check = None;
+                if let Ok(Some(message)) = result {
+                    app.notify(message);
+                    dirty = true;
+                }
             }
             _ = background.tick(), if app.running > 0 => {
                 app.refresh_tasks();

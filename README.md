@@ -4,6 +4,32 @@ A terminal coding assistant written in Rust with Ratatui. `cat` brings the core 
 
 The app talks directly to one OpenAI-compatible Chat Completions endpoint, with presets for OpenAI, Gemini, OpenRouter, or a custom local server. Build mode supports subagents, background jobs, MCP tools and shell hooks.
 
+## Install and update
+
+Download the archive for Windows x64, Linux x64 or macOS Apple silicon from [GitHub Releases](https://github.com/ANSHSINGH050404/catcode/releases/latest). Extract it and put the executable in a folder you own, such as `~/.cat/bin`. On Windows the executable is `cat.exe`. On Linux and macOS use `~/.cat/bin/cat` to keep the system `cat` utility available.
+
+If you use Windows PowerShell, these commands work after copying the executable to `$HOME\.cat\bin`.
+
+```powershell
+& "$HOME\.cat\bin\cat.exe" update --check
+& "$HOME\.cat\bin\cat.exe" update
+& "$HOME\.cat\bin\cat.exe" --version
+```
+
+If you have already set up a PowerShell alias for the app, use `cat update`. Update any alias that still points at a versioned Downloads folder.
+
+| Command | Behavior |
+| --- | --- |
+| `cat update --check` | Ask GitHub for the latest stable version without installing anything. |
+| `cat update` | Install a newer version in place. Start cat again to use it. Open conversations keep running. |
+| `cat update --rollback` | Restore the previous executable for this build from `~/.cat/backups` without contacting GitHub. |
+
+The updater checks the download against GitHub's asset digest and the release's `SHA256SUMS`, then runs the staged binary with `--version` before replacing the current executable. Updates and rollbacks leave your sessions, keys and settings alone. Rollback only restores the executable, so keep a separate backup of important data before a database format change.
+
+Interactive startup checks for a new version in the background at most once every 24 hours and caches the result in `~/.cat/update.json`. It only displays a notice. Set `CAT_AUTO_UPDATE=0` to disable startup checks. Explicit update commands still work. One-shot prompts, `list`, `sessions` and `--no-save` skip startup checks.
+
+**Upgrading from 0.1.0** requires a one-time download of 0.1.1 or later. The 0.1.0 executable has no update command. If you roll back to it, repeat the manual installation to upgrade again.
+
 ## Start on Windows
 
 Use a current stable Rust toolchain with a C compiler. SQLite builds into the executable. Run these commands from this directory in PowerShell.
@@ -192,11 +218,11 @@ The [GitHub Actions workflow](.github/workflows/ci.yml) checks formatting on Lin
 
 To try a release build without publishing, select **Actions → CI and release → Run workflow**. Download the three artifacts from the completed run. Each contains a platform archive with the executable, README and license.
 
-To publish, commit the intended package version in `Cargo.toml` and the updated `Cargo.lock`. Push a matching `vMAJOR.MINOR.PATCH` tag on that commit. This example publishes version `0.1.0`.
+To publish, commit the intended package version in `Cargo.toml` and the updated `Cargo.lock`. Push a matching `vMAJOR.MINOR.PATCH` tag on that commit. This example publishes version `0.1.1`.
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 The tag run checks each executable's version and waits for every platform to pass before publishing the archives and `SHA256SUMS` to GitHub Releases. A branch push never publishes a release.

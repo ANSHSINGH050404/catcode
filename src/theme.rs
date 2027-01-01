@@ -1,3 +1,6 @@
+//! Named color palettes for the terminal. Widgets use roles such as
+//! `accent` and `danger` so changing the palette recolors the entire view.
+
 use std::{
     env, fs,
     io::Write,
@@ -291,6 +294,8 @@ impl ThemeStore {
     }
 }
 
+/// Report invalid command-line or environment overrides. An unreadable
+/// saved preference falls back to the default so the terminal can still open.
 pub fn resolve(cli: Option<&str>, store: Option<&ThemeStore>) -> Result<Theme> {
     if let Some(name) = cli {
         return Theme::parse(name).context("Invalid --theme");

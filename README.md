@@ -6,7 +6,7 @@ The app talks directly to one OpenAI-compatible Chat Completions endpoint, with 
 
 ## Start on Windows
 
-Use a current stable Rust toolchain. Run these commands from this directory in PowerShell.
+Use a current stable Rust toolchain with a C compiler. SQLite builds into the executable. Run these commands from this directory in PowerShell.
 
 ```powershell
 cargo build --release --locked
@@ -56,7 +56,8 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/connect [NAME]` | Save an API key for the current or named provider |
 | `/model [NAME]` | Search or set the model for this session |
 | `/theme [NAME]` | Pick or switch the color theme |
-| `/new` · `/resume` | Start fresh · reopen the last saved conversation |
+| `/new` · `/sessions` | Start fresh · list saved chats for this project |
+| `/resume [ID]` | Reopen the latest chat or a specific session |
 | `/agents` · `/agent NAME PROMPT` | List profiles · run a subagent |
 | `/bg-agent NAME PROMPT` · `/bg COMMAND` | Start a read-only subagent · review and start a shell command |
 | `/tasks [ID]` · `/cancel ID` | List tasks or inspect output · cancel a task |
@@ -64,6 +65,30 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/help` · `/quit` | Show controls · exit |
 
 `/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
+
+## Saved sessions
+
+Each conversation gets a stable ID when its first turn is saved. IDs follow OpenCode 1.1.3's format with a `ses_` prefix, 12 hexadecimal characters encoding a descending timestamp and counter, and 14 random letters and digits. Open `/sessions` to see IDs, UTC update times and first-prompt previews. Close the list with Esc and enter `/resume ses_4301a9783ffeLY5jurZSV5LC8r` using your own ID. Use `/resume` or `--continue` to reopen the conversation most recently updated in this project.
+
+Run `cat list` to see session IDs and names for the current project, most recently updated first. Each name comes from the first prompt. Line breaks and tabs appear as spaces so each chat fits on one row. Later prompts leave the name unchanged. Older chats may show only the saved preview if their original turn is no longer identifiable.
+
+```text
+session_id                      name
+ses_4301a9783ffeLY5jurZSV5LC8r  Explain how the provider is selected
+ses_4301a9784ffeBcGOubQ7O2HF77  Add tests for the session store
+```
+
+In PowerShell, `cat` is an alias for `Get-Content`. Use the executable path below and replace the example ID with one from the list. The `sessions` command shows timestamps and shorter previews.
+
+```powershell
+.\target\release\cat.exe list
+.\target\release\cat.exe --session ses_4301a9783ffeLY5jurZSV5LC8r
+.\target\release\cat.exe run --session ses_4301a9783ffeLY5jurZSV5LC8r "Continue the review"
+```
+
+The [SQLite schema](src/session/schema.sql) stores conversations and their ordered turns in `sessions.sqlite3` under the local app data directory. Set `CAT_DATA_DIR` to change that directory. On first use, cat replaces older numeric IDs with `ses_` IDs in a single transaction, preserving names and history. Run `cat list` to find the new IDs. The first list, resume or save for a project also imports its existing `sessions/<hash>.json` conversation if one exists and leaves the original file in place. Projects are identified by their canonical directory path.
+
+Use `--no-save` for an in-memory chat that never opens the session database. If two terminals resume the same chat, the second writer receives a warning when its copy is stale. Copy any unsaved work before reloading the chat.
 
 ## Subagents and background work
 
@@ -146,7 +171,7 @@ git diff | .\target\release\cat.exe run "Review this diff"
 - The file tools reject absolute paths, parent traversal, links, Git metadata, and common secret files such as `.env` and private keys. They handle UTF-8 files up to 2 MiB and limit individual results to about 32 KiB. A read can be continued with a zero-based line offset.
 - The app requires a fresh read before overwriting a file. It checks the contents again after review. Stopping a turn leaves already approved changes in place.
 - Approved commands run in the project with your account's permissions, including access outside the project. The shell is PowerShell on Windows and `/bin/sh` on Unix. Check the entire command before accepting.
-- The last completed conversation per project is stored as plain JSON in the user's local app data directory, under `cat`. It keeps up to 50 turns of prompts, replies, and tool summaries. Each request includes up to 96 KiB of recent prompt and reply text in complete turns. If the newest turn alone exceeds this budget, the app warns that the request has no prior messages. Set `CAT_DATA_DIR` to choose a directory or pass `--no-save` to keep a session in memory. A new conversation replaces the previous save on its first completed turn.
+- The local SQLite database is unencrypted. Each new chat retains its full first prompt as its name, plus the latest 50 completed turns of prompts, replies and tool summaries. Model requests include up to 96 KiB of recent prompt and reply text in complete turns. If the newest turn alone exceeds this budget, the app warns that the request has no prior messages.
 - The selected color theme is stored in `settings.json` in the same app data directory. It contains no credentials; delete the file to return to the default theme.
 
 ## Verify

@@ -1,3 +1,7 @@
+//! Exchange JSON-RPC messages with one MCP server. Local processes use a
+//! line per message. An HTTP request can return one JSON object or a stream
+//! of server-sent events containing several messages.
+
 use std::{path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -138,6 +142,8 @@ async fn write(stdin: &mut ChildStdin, message: &Value) -> Result<()> {
     Ok(())
 }
 
+// The server can send a notification or ping us while a tool call
+// is pending. Only a response matching our request ID completes the call.
 enum Incoming {
     Notification,
     Reply(Value),
@@ -210,6 +216,8 @@ impl Http {
         let Some(id) = message.get("id") else {
             return Ok(Value::Null);
         };
+        // A stateful server issues its session ID on initialization. Send it
+        // back on later requests, including the final DELETE.
         if message["method"] == "initialize" {
             self.session = response.headers().get("Mcp-Session-Id").cloned();
         }

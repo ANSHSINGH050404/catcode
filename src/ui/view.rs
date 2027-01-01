@@ -1,3 +1,7 @@
+//! Render the terminal from [App] state. [draw] chooses the visible screen
+//! and records layout details the input handler needs, including the page
+//! height and whether an approval prompt has actually been displayed.
+
 use ratatui::{
     Frame,
     layout::Rect,
@@ -86,6 +90,13 @@ fn location(f: &mut Frame, rect: Rect, app: &App, home: bool) {
         format!("{} running · /tasks", app.running)
     } else if app.store.is_none() {
         "in memory".to_owned()
+    } else if let Some(id) = app.session.id() {
+        if rect.width >= 46 {
+            id.to_owned()
+        } else {
+            // Show the last eight random characters. /sessions has the full ASCII ID.
+            format!("ses_…{}", &id[id.len() - 8..])
+        }
     } else {
         format!("v{}", env!("CARGO_PKG_VERSION"))
     };
@@ -252,6 +263,8 @@ fn viewport(f: &mut Frame, rect: Rect, lines: Vec<Line<'_>>, scroll: &mut usize,
     }
     let max = total.saturating_sub(rect.height as usize);
     *scroll = (*scroll).min(max);
+    // Zero follows the newest message in the transcript. In reviews and
+    // help it means the first row, so opening a dialog shows its beginning.
     let mut offset = if bottom { max - *scroll } else { *scroll };
     let mut area = rect;
     for (paragraph, height) in pages {
@@ -307,7 +320,7 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
                 &[("y", "allow once"), ("n", "deny"), ("esc", "stop")],
             ),
         )
-    } else if let Some(panel) = app.panel {
+    } else if let Some(panel) = &app.panel {
         let (title, body) = app.panel_text(panel);
         let lines = body
             .lines()
@@ -319,7 +332,11 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
             Line::from("Conversation").fg(theme.success).bold(),
             keys(
                 &theme,
-                &[("/new", "start fresh"), ("/resume", "last saved chat")],
+                &[
+                    ("/new", "start fresh"),
+                    ("/sessions", "list chats"),
+                    ("/resume [ID]", "reopen chat"),
+                ],
             ),
             keys(
                 &theme,

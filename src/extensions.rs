@@ -1,3 +1,7 @@
+//! Trusted configuration selected with `--config`. Loading validates the file
+//! and fills in missing subagent profiles. The agent decides when Build mode
+//! may start configured programs.
+
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
@@ -25,6 +29,8 @@ pub struct Profile {
 }
 
 impl Extensions {
+    /// With no explicit path, use the built-in profiles alone. Looking for a
+    /// config in the project would let a checkout supply executable commands.
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let mut config = if let Some(path) = path {
             let mut raw = String::new();
@@ -179,12 +185,17 @@ impl Hooks {
             .join("\n")
     }
 
+    /// Run matching hooks in file order until one fails. The caller uses
+    /// failures before an action to veto it and reports later failures as
+    /// warnings because the action may already have changed the project.
     pub async fn fire(&self, root: &Path, event: Event, mut payload: Value) -> Result<()> {
         let Some(hooks) = self.0.get(&event) else {
             return Ok(());
         };
         payload["hook_event_name"] = format!("{event:?}").into();
         payload["cwd"] = root.to_string_lossy().into_owned().into();
+        // Keep prompts and tool arguments as data on stdin. Interpolating
+        // them into the configured command would give them shell syntax.
         let mut bytes = serde_json::to_vec(&payload)?;
         bytes.push(b'\n');
         for hook in hooks {

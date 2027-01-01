@@ -1,3 +1,6 @@
+//! Read and update the local `auth.json` file. Each service has one saved
+//! key, scoped to the exact API base URL where the user entered it.
+
 use std::{
     fs,
     io::Write,
@@ -55,6 +58,8 @@ impl AuthStore {
 
     pub fn set(&self, service: Service, base: &Url, key: &str) -> Result<()> {
         ensure!(valid_key(key), "Enter a key without spaces");
+        // A lookup can treat unreadable credentials as absent. A save must
+        // surface the error to avoid replacing other keys with an empty map.
         let mut entries = self.entries()?;
         entries.insert(
             service.id().to_owned(),

@@ -1,3 +1,7 @@
+//! Render a subset of Markdown as styled terminal lines. [render] handles
+//! block structure first, then formats inline spans in prose and highlights
+//! recognized languages inside code fences.
+
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -255,6 +259,8 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) 
     let mut last_blank = false;
     for raw in text.lines() {
         if let Some(block) = code.as_mut() {
+            // A longer opening fence can contain examples with shorter
+            // fences. Only the same marker at least as long closes the block.
             let line = raw.replace('\t', "    ");
             if let Some((marker, "")) = fence(&line)
                 && marker.starts_with(&block.fence)
@@ -349,6 +355,8 @@ pub(super) fn render(lines: &mut Vec<Line<'static>>, text: &str, theme: &Theme) 
         spans.extend(inline(&expanded, Style::default().fg(theme.text), theme));
         lines.push(Line::from(spans));
     }
+    // A streamed reply can end mid-block. Draw a footer for this frame
+    // without inserting a closing fence into the saved assistant text.
     if code.is_some() {
         lines.push(code_footer(theme));
     }
@@ -669,6 +677,8 @@ fn inline_at(text: &str, base: Style, depth: usize, theme: &Theme) -> Vec<Span<'
                 continue;
             }
         }
+        // Link labels and emphasis can nest. Cap recursion so deeply nested
+        // input falls back to literal text instead of exhausting the stack.
         if depth < 8
             && rest.starts_with('[')
             && let Some((label, url, consumed)) = link(rest)

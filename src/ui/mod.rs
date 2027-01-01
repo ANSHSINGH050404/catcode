@@ -1,3 +1,7 @@
+//! Interactive terminal loop. [App] owns the conversation, active job and
+//! dialogs. The editor handles prompt text, the picker handles selections,
+//! and the view draws the current state after input or worker updates.
+
 mod editor;
 mod markdown;
 mod picker;
@@ -63,6 +67,8 @@ pub async fn open(
         app.editor.insert(&prompt);
         app.submit();
     }
+    // Batch a burst of streamed tokens into one frame. Background output
+    // needs less frequent refreshes and can change between foreground turns.
     let mut tick = interval(Duration::from_millis(32));
     let mut background = interval(Duration::from_millis(250));
     background.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -115,8 +121,8 @@ pub async fn open(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
 enum Panel {
+    Sessions(String),
     Agents,
     Hooks,
     Mcp,
@@ -240,6 +246,8 @@ impl App {
         }
     }
 
+    // Route slash commands locally. Commands that run tools enter the same
+    // job loop through action() without first asking the model what to call.
     fn submit(&mut self) {
         self.picker = None;
         let input = self.editor.take();
@@ -283,12 +291,33 @@ impl App {
                     self.session = Session::default();
                     self.interrupted = None;
                 }
-                "/resume" => {
+                "/sessions" => {
                     match self
                         .store
                         .as_ref()
                         .context("Saving is disabled")
-                        .and_then(Store::load)
+                        .and_then(Store::list)
+                    {
+                        Ok(list) => self.panel = Some(Panel::Sessions(list)),
+                        Err(error) => self.notify_error(format!("{error:#}")),
+                    }
+                }
+                "/resume" => {
+                    let id = match arg {
+                        "" => None,
+                        value => match crate::session::parse_id(value) {
+                            Ok(id) => Some(id),
+                            Err(error) => {
+                                self.notify_error(error);
+                                return;
+                            }
+                        },
+                    };
+                    match self
+                        .store
+                        .as_ref()
+                        .context("Saving is disabled")
+                        .and_then(|store| store.load(id.as_deref()))
                     {
                         Ok(session) => {
                             self.tasks.clear();
@@ -387,7 +416,7 @@ impl App {
         }
     }
 
-    fn panel_text(&self, panel: Panel) -> (String, String) {
+    fn panel_text(&self, panel: &Panel) -> (String, String) {
         let config = &self.agent.extensions;
         let configured = |s: String| {
             if s.is_empty() {
@@ -397,6 +426,10 @@ impl App {
             }
         };
         match panel {
+            Panel::Sessions(list) => (
+                "Saved sessions".into(),
+                format!("Close with Esc, then use /resume ID to open a conversation.\n\n{list}"),
+            ),
             Panel::Agents => (
                 "Subagents".into(),
                 format!(
@@ -425,7 +458,7 @@ impl App {
             ),
             Panel::Tasks(Some(id)) => (
                 format!("Task #{id}"),
-                self.tasks.output(id).unwrap_or_else(|e| e.to_string()),
+                self.tasks.output(*id).unwrap_or_else(|e| e.to_string()),
             ),
         }
     }
@@ -479,7 +512,7 @@ impl App {
                     Ok(()) => {
                         self.session.finish(job.into_turn());
                         if let Some(store) = &self.store
-                            && let Err(err) = store.save(&self.session)
+                            && let Err(err) = store.save(&mut self.session)
                         {
                             self.notify_error(format!("Session not saved. {err}"));
                         }
@@ -578,6 +611,8 @@ impl App {
             return false;
         }
         if self.review.is_some() {
+            // A queued key or key repeat could arrive before the user sees
+            // the proposal. Only accept a fresh press after a visible frame.
             if press
                 && self.review_visible
                 && key.modifiers.is_empty()

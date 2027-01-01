@@ -1,3 +1,7 @@
+//! Process setup and cleanup for local commands. Foreground commands return
+//! captured output, hooks also receive JSON on stdin, and background commands
+//! feed a live log. Local MCP servers reuse [prepare] and [Running].
+
 use std::{io, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -46,6 +50,8 @@ fn command(script: &str) -> Command {
 // command's children as well as the shell, which might just be waiting for them.
 pub struct Running(pub Option<u32>);
 
+/// Start in the project and remove known model API keys from the inherited
+/// environment. The child still runs with the current user's OS permissions.
 pub fn prepare(cmd: &mut Command, root: &Path) {
     #[cfg(unix)]
     cmd.process_group(0);
@@ -136,6 +142,8 @@ async fn execute(
         }
         Ok(())
     };
+    // A hook may fill stdout before it finishes reading stdin. Pump all
+    // three pipes concurrently so neither side waits on a full pipe.
     let (status, out, err, ()) = timeout(Duration::from_secs(seconds), async {
         tokio::try_join!(
             child.wait(),

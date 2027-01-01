@@ -1,3 +1,7 @@
+//! Project file operations used by the built-in tools. [Workspace::change]
+//! prepares a diff for review. [Workspace::apply] is the only step that writes
+//! the proposed file. Shell commands and MCP servers have their own access.
+
 use std::{
     collections::HashMap,
     fs,
@@ -22,6 +26,8 @@ pub const MAX_OUTPUT: usize = 32 * 1024;
 #[derive(Clone)]
 pub struct Workspace {
     pub root: PathBuf,
+    // Keep the full snapshot even when read returns just one page. Editing
+    // needs the surrounding text and a way to detect changes since the read.
     seen: HashMap<PathBuf, String>,
 }
 
@@ -115,6 +121,8 @@ impl Workspace {
         })
     }
 
+    // Check each existing ancestor before following the path further. A new
+    // file may have no final entry yet, but its parent could still be a link.
     fn resolve(&self, name: &str) -> Result<PathBuf> {
         let mut path = self.root.clone();
         for component in Path::new(name).components() {
@@ -239,6 +247,9 @@ impl Workspace {
         Ok(limited(matches.join("\n")))
     }
 
+    /// With `edit`, replace the selected text once or everywhere. Without it,
+    /// `new` supplies the entire file. Both paths require a fresh read before
+    /// replacing an existing file.
     pub fn change(&self, name: &str, edit: Option<(&str, bool)>, new: &str) -> Result<Change> {
         let path = self.resolve(name)?;
         let before = if path.try_exists()? {
@@ -332,6 +343,7 @@ impl Workspace {
                 .set_permissions(fs::metadata(&path)?.permissions())?;
             temp.persist(&path)?;
         } else {
+            // Someone could have created the file while the review was open.
             temp.persist_noclobber(&path)?;
         }
         self.seen.insert(path, change.after);

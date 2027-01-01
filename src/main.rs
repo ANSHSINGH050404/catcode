@@ -1,3 +1,11 @@
+//! Terminal coding assistant. `start` opens the project and selects the
+//! interactive [ui], the one-shot `run` loop or the saved-session list.
+//!
+//! To follow a prompt, start at [agent::Agent::start]. The agent asks [provider]
+//! for a reply, dispatches tool calls through [tools] or [mcp], and sends
+//! [agent::Update] events back to the caller. Both interfaces use those events
+//! for streaming, approval prompts and the [session] transcript.
+
 mod agent;
 mod extensions;
 mod mcp;
@@ -69,6 +77,10 @@ struct Args {
     #[arg(short = 'c', long = "continue", global = true)]
     resume: bool,
 
+    /// Resume a project conversation by ID from "cat list"
+    #[arg(long, global = true, value_name = "ID", value_parser = session::parse_id)]
+    session: Option<String>,
+
     /// Keep this session in memory only
     #[arg(long, global = true, conflicts_with = "resume")]
     no_save: bool,
@@ -79,6 +91,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show session IDs and first prompts for this project, newest first
+    List,
+
+    /// Show saved conversations with timestamps and short previews
+    Sessions,
+
     /// Send a prompt and stream the answer. Piped stdin is appended and uses Plan mode.
     Run {
         #[arg(value_name = "MESSAGE")]
@@ -112,11 +130,20 @@ fn data_dir() -> Option<PathBuf> {
 async fn main() -> ExitCode {
     let args = Args::parse();
     // Clap validates each command's conflicts before propagating global flags.
-    if args.resume && args.no_save {
+    let mut selections = [
+        (args.resume, "--continue"),
+        (args.session.is_some(), "--session"),
+        (args.no_save, "--no-save"),
+        (matches!(args.command, Some(Command::List)), "list"),
+        (matches!(args.command, Some(Command::Sessions)), "sessions"),
+    ]
+    .into_iter()
+    .filter_map(|(set, flag)| set.then_some(flag));
+    if let (Some(first), Some(second)) = (selections.next(), selections.next()) {
         Args::command()
             .error(
                 ErrorKind::ArgumentConflict,
-                "the argument '--continue' cannot be used with '--no-save'",
+                format!("'{first}' cannot be used with '{second}'"),
             )
             .exit();
     }
@@ -138,8 +165,21 @@ async fn start(args: Args) -> Result<()> {
     } else {
         Some(Store::new(&workspace.root)?)
     };
-    let mut session = if args.resume {
-        store.as_ref().context("Saving is disabled")?.load()?
+    if let Some(command @ (Command::List | Command::Sessions)) = &args.command {
+        let store = store.as_ref().context("Saving is disabled")?;
+        let list = if matches!(command, Command::List) {
+            store.list_names()?
+        } else {
+            store.list()?
+        };
+        println!("{}", display_text(&list));
+        return Ok(());
+    }
+    let mut session = if args.resume || args.session.is_some() {
+        store
+            .as_ref()
+            .context("Saving is disabled")?
+            .load(args.session.as_deref())?
     } else {
         Session::default()
     };
@@ -170,12 +210,14 @@ async fn start(args: Args) -> Result<()> {
             !prompt.trim().is_empty(),
             "Provide a message or pipe text to cat run"
         );
+        // The user must see the review on stderr and answer it on stdin.
+        // Piped prompt text must never double as approval for a later command.
         if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             agent.mode = Mode::Plan;
         }
         run(&agent, &mut session, prompt, files).await?;
         if let Some(store) = store {
-            store.save(&session).context("Could not save session")?;
+            store.save(&mut session).context("Could not save session")?;
         }
         return Ok(());
     }
@@ -186,6 +228,8 @@ async fn start(args: Args) -> Result<()> {
     ui::open(agent, session, store, args.prompt, theme, theme_store).await
 }
 
+/// Stream the answer to stdout so callers can pipe it to another program.
+/// Progress, diagnostics and approval prompts share stderr.
 async fn run(
     agent: &Agent,
     session: &mut Session,

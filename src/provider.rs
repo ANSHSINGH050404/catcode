@@ -1,3 +1,7 @@
+//! OpenAI-compatible model requests. [Provider] owns the connection settings
+//! and fetches the model catalog. [Reply] assembles either a single JSON
+//! response or streamed fragments into the same text and tool calls.
+
 mod auth;
 mod config;
 
@@ -296,6 +300,9 @@ impl Provider {
         value
     }
 
+    /// Send one round of the conversation. A foreground turn supplies `tx`
+    /// for live text. Subagents collect the reply privately so their drafts
+    /// stay out of the parent's transcript.
     pub async fn reply(
         &self,
         messages: &[Value],
@@ -396,6 +403,8 @@ pub struct Reply {
 }
 
 impl Reply {
+    // Multiple calls can arrive interleaved. Use the provider's index to
+    // join each fragment to its own arguments across streaming packets.
     fn call_index(&self, item: &Value, position: usize) -> usize {
         if let Some(index) = item["index"].as_u64() {
             return usize::try_from(index).unwrap_or(usize::MAX);
@@ -504,6 +513,8 @@ impl Reply {
         Ok(())
     }
 
+    /// Rebuild the assistant message for the next tool round. Some providers
+    /// require their continuation metadata alongside the original calls.
     pub fn message(&self) -> Value {
         let calls: Vec<_> = self
             .calls

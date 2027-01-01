@@ -1,3 +1,7 @@
+//! Built-in tools and the approval dialog shared with MCP. [schemas] describes
+//! the available calls to the model. [execute] parses and checks incoming
+//! arguments before accessing the workspace, shell or background tasks.
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -142,6 +146,8 @@ pub struct Review {
     pub answer: oneshot::Sender<bool>,
 }
 
+/// Pause this call until the terminal answers. Only an explicit yes allows
+/// the action. Dropping the review without answering leaves the action denied.
 pub async fn approve(tx: &Sender<Update>, label: &str, preview: String) -> Result<()> {
     let (answer, response) = oneshot::channel();
     tx.send(Update::Review(Review {
@@ -257,6 +263,8 @@ pub async fn execute(
         )?,
         Tool::Write { file_path, content } => ws.change(&file_path, None, &content)?,
     };
+    // Both write and edit produce a Change. Keep that exact proposal across
+    // the review so apply can recheck the original file before saving it.
     approve(tx, &label, change.preview()).await?;
     ws.apply(change)
 }

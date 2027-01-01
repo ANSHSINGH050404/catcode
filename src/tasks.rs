@@ -1,3 +1,7 @@
+//! Background work owned by the interactive session. The UI and the model
+//! use the same task IDs, so either can inspect work started by the other.
+//! The registry outlives a single prompt and is cleared on a session change.
+
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
@@ -12,6 +16,8 @@ use crate::workspace::{MAX_OUTPUT, limited};
 const MAX_RUNNING: usize = 4;
 const MAX_RETAINED: usize = 32;
 
+/// Keep the newest output so a long build's final diagnostic stays visible.
+/// A read can split a UTF-8 character, so decode only when displaying the log.
 #[derive(Clone, Default)]
 pub struct Log(Arc<Mutex<VecDeque<u8>>>);
 
@@ -37,6 +43,8 @@ struct Task {
     announced: bool,
 }
 
+// Dropping a Tokio handle normally detaches its worker. Removing a task
+// from this registry should stop its worker and release any process guard.
 impl Drop for Task {
     fn drop(&mut self) {
         self.handle.abort();
@@ -105,6 +113,8 @@ impl Tasks {
         {
             items.remove(&id);
         }
+        // Keep IDs increasing even after eviction or a session reset so an
+        // old task reference cannot cancel a newer job in this process.
         registry.next += 1;
         let id = registry.next;
         let log = Log::default();
@@ -165,6 +175,8 @@ impl Tasks {
     pub async fn wait(&self, id: u64, seconds: u64) -> Result<String> {
         ensure!(seconds <= 30, "waitSeconds must be between 0 and 30");
         if seconds > 0 {
+            // Clone the completion receiver and release the registry lock
+            // before waiting. The UI can still list or cancel the task.
             let mut result = {
                 let registry = self.0.lock().unwrap();
                 let task = registry.items.get(&id).context("Unknown task ID")?;

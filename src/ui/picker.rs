@@ -1,3 +1,7 @@
+//! Slash-command completion, model discovery and API key entry. Command
+//! completions edit the prompt. The model and key dialogs use separate input
+//! buffers so their keystrokes stay out of prompt history.
+
 use std::future::pending;
 
 use anyhow::Result;
@@ -16,7 +20,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/theme", "Switch the color theme"),
     ("/connect", "Save an API key for the current provider"),
     ("/new", "Start a new conversation"),
-    ("/resume", "Open the last saved conversation"),
+    ("/resume", "Open the latest chat or choose an ID"),
+    ("/sessions", "List saved chats for this project"),
     ("/plan", "Explore in read-only mode"),
     ("/build", "Allow changes after review"),
     ("/agent", "Run a subagent · NAME PROMPT"),
@@ -472,6 +477,8 @@ impl App {
                 } else {
                     self.key_input = None;
                     let service = self.agent.provider.service;
+                    // Different keys for the same provider may grant access
+                    // to different models. Fetch a new catalog on the next open.
                     self.model_cache.remove(&service);
                     if let Err(error) = self.agent.provider.save_key() {
                         self.notify_error(format!(

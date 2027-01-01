@@ -208,12 +208,20 @@ fn streams_reads_and_resumes_without_saving_tool_contents_or_credentials() {
     assert_eq!(resumed[1]["content"], "Explain this\npiped text");
     assert_eq!(resumed[2]["content"], "Hello 猫");
     assert_eq!(resumed[3]["content"], "follow up");
-    let entry = fs::read_dir(root.join("data/sessions"))
-        .unwrap()
-        .next()
-        .unwrap()
+    let path = root.join("data/sessions.sqlite3");
+    assert!(path.is_file());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count: (i64, i64) = db
+        .query_row(
+            "SELECT count(DISTINCT session_id), count(*) FROM turns",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
-    let saved = fs::read_to_string(entry.path()).unwrap();
+    assert_eq!(count, (1, 2));
+    let bytes = fs::read(path).unwrap();
+    let saved = String::from_utf8_lossy(&bytes);
+    assert!(saved.contains("Read sample.rs") && saved.contains("Hello 猫"));
     for sensitive in [
         "test-secret",
         "must-not-leak",
@@ -407,9 +415,23 @@ fn reports_refusals_separately_from_empty_answers() {
             .unwrap();
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("Model refused: Cannot do that."));
-        assert!(!tmp.path().join("data/sessions").exists());
+        assert!(!tmp.path().join("data/sessions.sqlite3").exists());
     }
     server.join().unwrap();
+}
+
+const SAMPLE_ID: &str = "ses_4301a9784ffeBcGOubQ7O2HF77";
+
+fn listed_sessions(output: &str) -> Vec<(&str, &str)> {
+    let mut rows = output.lines();
+    assert_eq!(rows.next().unwrap(), format!("{:<30}  name", "session_id"));
+    let pattern = regex::Regex::new("^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$").unwrap();
+    rows.map(|row| {
+        let (id, name) = row.split_once("  ").unwrap();
+        assert!(pattern.is_match(id), "{id}");
+        (id, name)
+    })
+    .collect()
 }
 
 #[test]
@@ -426,6 +448,16 @@ fn conflicting_session_flags_always_report_usage_errors() {
         assert!(
             err.contains("--no-save") && err.contains("--continue"),
             "{err}"
+        );
+    }
+    for args in [
+        ["--session", SAMPLE_ID, "run", "--no-save", "msg"],
+        ["--continue", "run", "--session", SAMPLE_ID, "msg"],
+        ["run", "--session", "1", "bad", "id"],
+    ] {
+        assert_eq!(
+            cat(tmp.path()).args(args).output().unwrap().status.code(),
+            Some(2)
         );
     }
 }
@@ -450,4 +482,98 @@ fn continuing_after_an_oversized_answer_warns_when_history_is_empty() {
     assert_eq!(ok(out), "next\n");
     let requests = server.join().unwrap();
     assert_eq!(requests[1].1["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn lists_and_resumes_project_sessions_by_id_without_persisting_no_save_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let database = root.join("data/sessions.sqlite3");
+    let (base, server) = mock(
+        [
+            "transient",
+            "first reply",
+            "second reply",
+            "back in first",
+            "private",
+            "latest",
+        ]
+        .into_iter()
+        .map(|text| json_response(json!({"choices":[{"message":{"content":text}}]})))
+        .collect(),
+    );
+    let run = |args: &[&str]| {
+        ok(cat(root)
+            .env("CAT_BASE_URL", &base)
+            .args(args)
+            .output()
+            .unwrap())
+    };
+    assert!(run(&["sessions"]).contains("No saved sessions"));
+    assert!(run(&["list"]).contains("No saved sessions"));
+    run(&["run", "--no-save", "ignore me"]);
+    assert!(!database.exists());
+    run(&["run", "one"]);
+    run(&["run", "two"]);
+    let names = run(&["list"]);
+    let rows = listed_sessions(&names);
+    assert_eq!(rows.len(), 2);
+    let (second, first) = (rows[0].0, rows[1].0);
+    assert_ne!(first, second);
+    assert_eq!(rows, [(second, "two"), (first, "one")]);
+    let list = ok(cat(root).arg("sessions").output().unwrap());
+    assert_eq!(list.lines().count(), 2);
+    assert!(
+        list.starts_with(second) && list.contains("one") && list.contains("two"),
+        "{list}"
+    );
+    run(&["run", "--session", first, "go back"]);
+    let snapshot = fs::read(&database).unwrap();
+    run(&["run", "--no-save", "secret"]);
+    assert_eq!(fs::read(&database).unwrap(), snapshot);
+    run(&["run", "-c", "continue latest"]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[2].1["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(requests[3].1["messages"][1]["content"], "one");
+    assert_eq!(requests[3].1["messages"][2]["content"], "first reply");
+    assert_eq!(requests[5].1["messages"][4]["content"], "back in first");
+    assert_eq!(
+        listed_sessions(&run(&["list"])),
+        [(first, "one"), (second, "two")]
+    );
+    let list = ok(cat(root).arg("sessions").output().unwrap());
+    assert!(
+        list.starts_with(first) && list.lines().count() == 2,
+        "{list}"
+    );
+    assert!(!root.join("data/sessions").exists());
+    let missing = cat(root)
+        .args(["run", "--session", SAMPLE_ID, "missing"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("No saved session"));
+}
+
+#[test]
+fn list_prints_the_whole_first_prompt_on_one_safe_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, server) = mock(vec![json_response(json!({
+        "choices":[{"message":{"content":"answer excluded from list"}}]
+    }))]);
+    let prefix = "猫".repeat(90);
+    let prompt = format!("{prefix}\r\nsecond\tline\u{1b}[2J");
+    ok(cat(tmp.path())
+        .env("CAT_BASE_URL", base)
+        .args(["run", &prompt])
+        .output()
+        .unwrap());
+    server.join().unwrap();
+    let list = ok(cat(tmp.path()).arg("list").output().unwrap());
+    let rows = listed_sessions(&list);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, format!("{prefix} second line�[2J"));
+    let preview = ok(cat(tmp.path()).arg("sessions").output().unwrap());
+    assert!(preview.trim_end().ends_with(&"猫".repeat(80)));
+    assert!(!preview.contains("second"));
 }

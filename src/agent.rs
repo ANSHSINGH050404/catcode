@@ -1,3 +1,9 @@
+//! Run a prompt from the first model request through the final answer.
+//!
+//! [Agent::start] creates a [Job] for the caller to poll. Inside the job,
+//! `run` prepares context, `converse` alternates model replies with tool
+//! results, and `invoke` checks permissions and dispatches one tool call.
+
 use std::{mem, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -45,6 +51,8 @@ impl Mode {
     }
 }
 
+/// Events flow from the worker to the terminal. A review also carries a
+/// one-use channel for the terminal to send the user's decision back.
 pub enum Update {
     Notice(String),
     Text(String),
@@ -72,6 +80,8 @@ struct Delegation {
     background: bool,
 }
 
+/// State shared across tool rounds of one turn. A child gets its own context,
+/// with a profile name that identifies it as a subagent during dispatch.
 #[derive(Default)]
 struct ContextTools {
     mcp: Mcp,
@@ -79,6 +89,8 @@ struct ContextTools {
     delegations: usize,
 }
 
+/// Owns the foreground worker and its partial transcript. Dropping the job
+/// cancels the worker. Background jobs belong to the session's [Tasks].
 pub struct Job {
     pub turn: Turn,
     pub working: Option<String>,
@@ -93,6 +105,8 @@ impl Drop for Job {
 }
 
 impl Job {
+    /// Fold text and tool events into the transcript so the CLI and TUI record
+    /// identical tool summaries even though they render progress differently.
     pub async fn next(&mut self) -> Update {
         let Some(update) = self.rx.recv().await else {
             return Update::Finished(Err(anyhow::anyhow!("Request interrupted")));
@@ -139,6 +153,8 @@ impl Agent {
         })
     }
 
+    /// Slash commands such as `/bg` already specify the tool and arguments.
+    /// Send them through the same hooks and approvals as model requests.
     pub fn action(&self, prompt: String, function: Function) -> Job {
         self.launch(prompt, move |mut agent, _, tx| async move {
             let result = agent
@@ -252,6 +268,8 @@ impl Agent {
             }
         }
         messages.push(json!({"role":"user", "content":prompt}));
+        // Keep the result until cleanup finishes so a provider error still
+        // closes the servers and reaches the Stop hooks.
         let result = self.converse(messages, &tools, &mut ctx, tx).await;
         ctx.mcp.close().await;
         if self.mode == Mode::Build {
@@ -282,6 +300,8 @@ impl Agent {
         } else {
             TOOL_ROUNDS
         };
+        // Reserve one final request without tools so the model can summarize
+        // the work even when it uses every permitted tool round.
         for step in 0..=rounds {
             let last = step == rounds;
             if last {
@@ -296,6 +316,8 @@ impl Agent {
                 return Ok(reply.text);
             }
             ensure!(!last, "Tool limit reached");
+            // Preserve the assistant's original calls, then pair each one with
+            // a result by ID. A failed call gives the model feedback too.
             messages.push(reply.message());
             for call in reply.calls.into_values() {
                 if tx.is_closed() {
@@ -330,6 +352,8 @@ impl Agent {
         tx: &mpsc::Sender<Update>,
     ) -> Result<String> {
         let name = function.name.as_str();
+        // A model can request a tool absent from its schema. Check Plan here,
+        // before even a configured hook could start a process.
         if self.mode == Mode::Plan {
             ensure!(
                 matches!(name, "read" | "glob" | "grep"),
@@ -378,6 +402,9 @@ impl Agent {
         result
     }
 
+    // A child re-enters run -> converse -> invoke. Boxing the future gives
+    // this recursive async call chain a finite size. The profile check in
+    // invoke separately prevents a child from delegating again.
     fn delegate<'a>(
         &'a self,
         request: Delegation,
@@ -395,6 +422,8 @@ impl Agent {
                 !background || !profile.writable,
                 "Background subagents must be read-only"
             );
+            // Share the project and provider, but start with empty history
+            // and a fresh record of which files this child has read.
             let mut child = Agent {
                 mode: if profile.writable {
                     Mode::Build
@@ -417,6 +446,8 @@ impl Agent {
                         child.background_report(agent, prompt, log)
                     });
             }
+            // Poll the child and forward its reviews together. Waiting only
+            // for the report would strand a child waiting for user approval.
             let (child_tx, mut updates) = mpsc::channel(16);
             let report = child.run(vec![], prompt, vec![], Some(agent), &child_tx);
             tokio::pin!(report);

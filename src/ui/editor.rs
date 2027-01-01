@@ -1,3 +1,7 @@
+//! Prompt editing and history. The cursor is a UTF-8 byte offset for slicing
+//! the string. Movement follows grapheme boundaries, and [Rows] reports the
+//! cursor's screen position in terminal cells after wrapping.
+
 use std::mem;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -108,6 +112,8 @@ impl Editor {
                     .sum::<usize>();
             return;
         }
+        // Up and Down enter history only at the edges of a multiline prompt.
+        // Preserve the unsent draft so Down past the newest entry restores it.
         let index = self.position.unwrap_or(self.history.len());
         if up && index > 0 {
             if self.position.is_none() {

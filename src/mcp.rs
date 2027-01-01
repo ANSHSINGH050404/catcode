@@ -1,3 +1,7 @@
+//! Model Context Protocol (MCP) tool discovery and dispatch. [Server] holds
+//! configuration and the last discovery status for `/mcp`. [Mcp] owns the live
+//! connections and tool names available during one Build turn.
+
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -90,6 +94,8 @@ impl Client {
         .with_context(|| format!("MCP {method} timed out"))?
     }
 
+    /// Negotiate a protocol version and announce readiness before listing
+    /// tools. A server may split its catalog across several cursor pages.
     async fn discover(&mut self) -> Result<Vec<Value>> {
         let init = self
             .request(
@@ -192,6 +198,8 @@ impl Mcp {
             self.routes.len() + tools.len() <= TOOL_LIMIT,
             "Combined MCP catalog exceeds {TOOL_LIMIT} tools"
         );
+        // Stage the whole catalog locally. If any entry fails validation,
+        // the model must never see a schema without a working route.
         let mut names = Vec::new();
         let mut routes = BTreeMap::new();
         let mut extra = Vec::new();
@@ -210,6 +218,9 @@ impl Mcp {
                 tool["inputSchema"]["type"] == "object",
                 "Invalid schema for {original}"
             );
+            // Provider function names have a narrower alphabet and length
+            // limit. Keep the original server and tool names for the review
+            // and wire request, since shortening an alias loses information.
             let mut alias = format!("mcp__{name}__{}", original.replace('.', "_"));
             alias.truncate(64);
             if self.routes.contains_key(&alias) || routes.contains_key(&alias) {

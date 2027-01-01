@@ -1,3 +1,6 @@
+//! Select a model service, API root, credentials and model ID together.
+//! Explicit choices take precedence over automatic detection at startup.
+
 use std::env;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -124,6 +127,8 @@ impl Config {
         Self::load_with(service, model, get, |_, _| None)
     }
 
+    /// Accept lookup functions so tests can exercise provider precedence
+    /// without changing process-wide variables or touching real credentials.
     pub fn load_with(
         service: Option<Service>,
         model: Option<String>,
@@ -193,6 +198,8 @@ fn base_url(service: Service, get: &impl Fn(&str) -> Option<String>) -> Result<U
             && base.fragment().is_none(),
         "Use an HTTP(S) base URL without credentials, query or fragment"
     );
+    // URL joining replaces the last path segment unless the base ends in
+    // a slash. Preserve prefixes such as /v1 when appending chat/completions.
     Ok(Url::parse(&format!(
         "{}/",
         base.as_str().trim_end_matches('/')

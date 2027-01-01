@@ -809,6 +809,49 @@ fn narrow_layout_keeps_complete_shortcuts_and_key_names() -> Result<()> {
 }
 
 #[test]
+fn sessions_panel_lists_chats_and_resume_by_id_restores_the_right_history() -> Result<()> {
+    let mut app = app()?;
+    app.fill("/sessions");
+    app.key(press(KeyCode::Enter));
+    assert!(app.notice_error && app.panel.is_none());
+    let data = tempfile::tempdir()?;
+    let store = Store::at(&app.agent.workspace.root, data.path());
+    let mut ids = Vec::new();
+    for prompt in ["initial project question", "second question"] {
+        app.session.finish(Turn::new(prompt.into()));
+        store.save(&mut app.session)?;
+        ids.push(app.session.id().unwrap().to_owned());
+        app.fill("/new");
+        app.key(press(KeyCode::Enter));
+    }
+    app.store = Some(store);
+    type_text(&mut app, "/sessions");
+    app.key(press(KeyCode::Enter));
+    let panel = draw(&mut app, 100, 24)?.0;
+    assert!(
+        panel.contains("initial project question") && panel.contains("second question"),
+        "{panel}"
+    );
+    app.key(press(KeyCode::Esc));
+    assert!(panel.contains(&ids[0]) && panel.contains(&ids[1]));
+    app.fill(&format!("/resume {}", ids[0]));
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.session.id(), Some(ids[0].as_str()));
+    assert!(draw(&mut app, 100, 24)?.0.contains(&ids[0]));
+    assert!(draw(&mut app, 36, 24)?.0.contains("ses_…"));
+    app.key(press(KeyCode::Up));
+    assert_eq!(app.editor.text, "initial project question");
+    app.fill("/resume 999");
+    app.key(press(KeyCode::Enter));
+    assert!(app.notice_error);
+    assert_eq!(app.session.id(), Some(ids[0].as_str()));
+    app.fill("/resume");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.session.id(), Some(ids[1].as_str()));
+    Ok(())
+}
+
+#[test]
 fn resuming_twice_does_not_duplicate_prompt_history() -> Result<()> {
     let mut app = app()?;
     let data = tempfile::tempdir()?;
@@ -816,7 +859,7 @@ fn resuming_twice_does_not_duplicate_prompt_history() -> Result<()> {
     for prompt in ["one", "two"] {
         app.session.finish(Turn::new(prompt.into()));
     }
-    store.save(&app.session)?;
+    store.save(&mut app.session)?;
     app.store = Some(store);
     for _ in 0..2 {
         app.fill("/resume");

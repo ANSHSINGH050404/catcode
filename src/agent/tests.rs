@@ -7,6 +7,7 @@ fn setup(root: &Path, url: &str, config: Value) -> Result<Agent> {
     let file = root.join("config.json");
     fs::write(&file, config.to_string())?;
     Ok(Agent {
+        interactive: true,
         provider: Provider::for_test_with_auth(Service::Custom, "mock", url, root),
         workspace: Workspace::open(root)?,
         mode: Mode::Build,
@@ -183,7 +184,8 @@ async fn plan_blocks_forged_extension_calls_and_never_launches_configured_comman
     assert!(!serde_json::to_string(&turn)?.contains("Discover MCP"));
     assert_eq!(agent.tasks.unwrap().running(), 0);
     for (index, (_, body)) in requests.try_iter().enumerate() {
-        assert_eq!(body["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(body["tools"].as_array().unwrap().len(), 4);
+        assert!(body["tools"].to_string().contains("ask_user"));
         assert_eq!(
             body.to_string().matches("Plan mode is read-only").count(),
             1 + index

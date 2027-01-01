@@ -90,7 +90,7 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/mcp` · `/hooks` | Show the last server discovery and configured hooks |
 | `/help` · `/quit` | Show controls · exit |
 
-`/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
+`/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Each theme row shows its palette swatches, and highlighting a theme with ↑/↓ previews it live alongside a sample card without saving; Enter applies and saves it, and Esc restores the previous theme. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
 
 ## Saved sessions
 

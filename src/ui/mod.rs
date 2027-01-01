@@ -5,6 +5,7 @@
 mod editor;
 mod markdown;
 mod picker;
+mod question;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -87,8 +88,14 @@ pub async fn open(
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         if app.key(key) { break; }
                     }
-                    Event::Paste(text) if app.job.is_none() && !app.help && app.panel.is_none() && app.review.is_none() => app.paste(&text),
-                    Event::Resize(_,_) => app.review_visible = false,
+                    Event::Paste(text) => {
+                        if let Some(dialog) = &mut app.question {
+                            dialog.paste(&text);
+                        } else if app.job.is_none() && !app.help && app.panel.is_none() && app.review.is_none() {
+                            app.paste(&text);
+                        }
+                    }
+                    Event::Resize(_,_) => app.hide_decisions(),
                     _ => continue,
                 }
                 dirty = true;
@@ -120,13 +127,12 @@ pub async fn open(
                 app.refresh_tasks();
                 dirty = true;
             }
-            _ = tick.tick(), if dirty || (app.job.is_some() && app.review.is_none()) || app.notice_until.is_some() => {
+            _ = tick.tick(), if dirty || app.animating() || app.notice_until.is_some() => {
                 if app.expire_notice() {
                     dirty = true;
                 }
-                let animating = app.job.is_some() && app.review.is_none();
                 let frame = app.started.elapsed().as_millis() / 90;
-                if dirty || (animating && frame != app.animation_frame) {
+                if dirty || (app.animating() && frame != app.animation_frame) {
                     app.animation_frame = frame;
                     terminal.draw(|f| view::draw(f, &mut app))?;
                     dirty = false;
@@ -157,6 +163,7 @@ struct App {
     decided_providers: HashSet<Service>,
     job: Option<Job>,
     interrupted: Option<Turn>,
+    question: Option<question::Dialog>,
     review: Option<Review>,
     review_visible: bool,
     help: bool,
@@ -165,6 +172,7 @@ struct App {
     running: usize,
     theme: Theme,
     theme_store: Option<ThemeStore>,
+    theme_before_preview: Option<Theme>,
     notice: Option<String>,
     notice_error: bool,
     notice_until: Option<Instant>,
@@ -204,6 +212,7 @@ impl App {
             decided_providers: HashSet::new(),
             job: None,
             interrupted: None,
+            question: None,
             review: None,
             review_visible: false,
             help: false,
@@ -212,6 +221,7 @@ impl App {
             running: 0,
             theme,
             theme_store,
+            theme_before_preview: None,
             notice: None,
             notice_error: false,
             notice_until: None,
@@ -219,6 +229,17 @@ impl App {
             page: 10,
             started: Instant::now(),
             animation_frame: 0,
+        }
+    }
+
+    fn animating(&self) -> bool {
+        self.job.is_some() && self.review.is_none() && self.question.is_none()
+    }
+
+    fn hide_decisions(&mut self) {
+        self.review_visible = false;
+        if let Some(dialog) = &mut self.question {
+            dialog.visible = false;
         }
     }
 
@@ -246,7 +267,11 @@ impl App {
         if self.notice.is_none() {
             return false;
         }
-        if self.picker.is_some() || self.key_input.is_some() || self.review.is_some() {
+        if self.picker.is_some()
+            || self.key_input.is_some()
+            || self.review.is_some()
+            || self.question.is_some()
+        {
             // A dialog can cover the whole notification area. Start its
             // timeout when the user can actually see the notice.
             self.notice_until = None;
@@ -480,6 +505,7 @@ impl App {
     }
 
     fn apply_theme(&mut self, theme: Theme) {
+        self.theme_before_preview = None;
         self.theme = theme;
         let saved = self
             .theme_store
@@ -495,10 +521,35 @@ impl App {
         }
     }
 
+    fn restore_theme(&mut self) {
+        if let Some(theme) = self.theme_before_preview.take() {
+            self.theme = theme;
+        }
+    }
+
+    // Recolor the live interface for the row highlighted in /theme without
+    // saving it. Leaving the picker or committing a choice drops the baseline.
+    fn preview_highlighted_theme(&mut self) {
+        let highlighted = self.picker.as_ref().and_then(|picker| {
+            if picker.menu != Menu::Themes {
+                return None;
+            }
+            Theme::parse(&picker.items.get(picker.selected)?.label).ok()
+        });
+        let Some(theme) = highlighted else {
+            self.restore_theme();
+            return;
+        };
+        let current = self.theme;
+        self.theme_before_preview.get_or_insert(current);
+        self.theme = theme;
+    }
+
     fn interrupt(&mut self, turn: Turn, message: String, error: bool) {
         // An approved action might have completed before the stream failed.
         // Keep its trace visible, but never replay an unfinished turn.
         self.interrupted = (!turn.parts.is_empty()).then_some(turn);
+        self.question = None;
         self.review = None;
         self.scroll = 0;
         if error {
@@ -514,12 +565,17 @@ impl App {
         }
         match update {
             Update::Notice(message) => self.notify(message),
+            Update::Question(prompt) => {
+                self.question = Some(question::Dialog::new(prompt));
+                self.scroll = 0;
+            }
             Update::Review(review) => {
                 self.review = Some(review);
                 self.review_visible = false;
                 self.scroll = 0;
             }
             Update::Finished(result) => {
+                self.question = None;
                 self.review = None;
                 let Some(job) = self.job.take() else {
                     return;
@@ -546,6 +602,23 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) -> bool {
+        if let Some(dialog) = &mut self.question {
+            match dialog.key(key) {
+                question::Action::Stay => (),
+                question::Action::Submit => self.question.take().unwrap().submit(),
+                question::Action::Cancel => {
+                    if let Some(job) = self.job.take() {
+                        self.interrupt(
+                            job.into_turn(),
+                            "Question cancelled. Press ↑ to recall the prompt.".into(),
+                            false,
+                        );
+                    }
+                    self.question = None;
+                }
+            }
+            return false;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && key.code == KeyCode::Char('c');
         let press = key.kind == KeyEventKind::Press;
@@ -563,10 +636,15 @@ impl App {
                 self.model_picker_key(key);
                 return false;
             }
-            if let Some(picker) = &mut self.picker {
-                if picker.navigate(key.code) {
-                    return false;
-                }
+            if self
+                .picker
+                .as_mut()
+                .is_some_and(|picker| picker.navigate(key.code))
+            {
+                self.preview_highlighted_theme();
+                return false;
+            }
+            if self.picker.is_some() {
                 if key.code == KeyCode::Esc || interrupt {
                     self.fill("");
                     return false;

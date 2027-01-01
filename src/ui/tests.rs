@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 
 fn app() -> Result<App> {
     let agent = Agent {
+        interactive: true,
         provider: Provider::for_test(crate::provider::Service::OpenAI, "test-model"),
         workspace: Workspace::open(std::path::Path::new("."))?,
         mode: Mode::Build,
@@ -289,6 +290,69 @@ fn theme_picker_filters_applies_and_persists() -> Result<()> {
     assert_eq!(app.theme.name, "tokyo-night");
     assert!(app.notice_error);
     assert!(app.notice.as_deref().unwrap().contains("Choose a theme"));
+    Ok(())
+}
+
+#[test]
+fn theme_picker_previews_highlighted_theme_and_restores_on_cancel() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut app = app()?;
+    app.theme_store = Some(crate::theme::ThemeStore::at(tmp.path()));
+    app.fill("/theme ");
+    assert_eq!(app.theme.name, "opencode");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(
+        screen.contains("Preview")
+            && screen.contains("Current")
+            && screen.contains("Build")
+            && screen.contains("Plan")
+            && screen.contains("error")
+    );
+    app.key(press(KeyCode::Down));
+    assert_eq!(app.theme.name, "tokyo-night");
+    let screen = draw(&mut app, 80, 24)?.0;
+    assert!(screen.contains("Preview") && screen.contains("Enter to apply"));
+    assert!(!tmp.path().join("settings.json").exists());
+    let narrow = draw(&mut app, 64, 24)?.0;
+    assert!(narrow.contains("tokyo-night") && narrow.contains("Themes"));
+    app.key(press(KeyCode::Down));
+    assert_eq!(app.theme.name, "catppuccin");
+    app.key(press(KeyCode::Up));
+    assert_eq!(app.theme.name, "tokyo-night");
+    app.key(press(KeyCode::Esc));
+    assert_eq!(app.theme.name, "opencode");
+    assert!(app.picker.is_none());
+    assert!(!tmp.path().join("settings.json").exists());
+
+    app.fill("/theme dr");
+    assert_eq!(app.theme.name, "dracula");
+    type_text(&mut app, "zzz");
+    assert_eq!(app.theme.name, "opencode");
+    app.key(press(KeyCode::Esc));
+    assert_eq!(app.theme.name, "opencode");
+
+    app.fill("/theme ");
+    app.key(press(KeyCode::Down));
+    app.key(press(KeyCode::Enter));
+    assert_eq!(app.theme.name, "tokyo-night");
+    assert!(app.theme_before_preview.is_none());
+    assert!(app.picker.is_none());
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("settings.json"))?)?;
+    assert_eq!(settings["theme"], "tokyo-night");
+
+    // Opening the picker with `/theme` must not lose the saved theme while
+    // the first row is being previewed.
+    app.apply_theme(crate::theme::Theme::parse("nord")?);
+    app.fill("/theme");
+    app.key(press(KeyCode::Enter));
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.menu),
+        Some(Menu::Themes)
+    );
+    assert_eq!(app.theme.name, "opencode");
+    app.key(press(KeyCode::Esc));
+    assert_eq!(app.theme.name, "nord");
     Ok(())
 }
 

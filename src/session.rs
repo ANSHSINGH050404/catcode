@@ -16,6 +16,7 @@ const CONTEXT_BYTES: usize = 96 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
+    Question(crate::question::Answer),
     Tool { label: String, success: bool },
 }
 
@@ -41,17 +42,26 @@ impl Turn {
         }
     }
 
-    // Tool output belongs to the active request. Do not put file contents or
-    // unpaired tool calls into the next conversation.
-    fn answer(&self) -> String {
-        self.parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Text(text) => Some(text.as_str()),
-                Part::Tool { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+    // Rebuild the conversation without replaying tool calls. A clarification
+    // ends an assistant message and starts a new user message in the same turn.
+    fn dialogue(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        let mut user = self.prompt.clone();
+        let mut assistant = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => assistant.push(text.as_str()),
+                Part::Tool { .. } => (),
+                Part::Question(answer) => {
+                    assistant.push(&answer.question);
+                    pairs.push((user, assistant.join("\n\n")));
+                    assistant.clear();
+                    user = answer.selected.join("\n");
+                }
+            }
+        }
+        pairs.push((user, assistant.join("\n\n")));
+        pairs
     }
 }
 
@@ -86,20 +96,30 @@ impl Session {
     /// caller warn the user instead of quietly resuming an older conversation.
     pub fn messages(&self) -> Vec<Value> {
         let mut remaining = CONTEXT_BYTES;
-        let mut pairs = Vec::new();
+        let mut groups = Vec::new();
         for turn in self.turns.iter().rev() {
-            let answer = turn.answer();
-            let size = turn.prompt.len() + answer.len();
+            let dialogue = turn.dialogue();
+            let size = dialogue
+                .iter()
+                .map(|(u, a)| u.len() + a.len())
+                .sum::<usize>();
             if size > remaining {
                 break;
             }
             remaining -= size;
-            pairs.push([
-                json!({"role": "user", "content": turn.prompt}),
-                json!({"role": "assistant", "content": answer}),
-            ]);
+            groups.push(dialogue);
         }
-        pairs.into_iter().rev().flatten().collect()
+        groups
+            .into_iter()
+            .rev()
+            .flatten()
+            .flat_map(|(user, assistant)| {
+                [
+                    json!({"role": "user", "content": user}),
+                    json!({"role": "assistant", "content": assistant}),
+                ]
+            })
+            .collect()
     }
 
     pub fn finish(&mut self, turn: Turn) {

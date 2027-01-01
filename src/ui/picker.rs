@@ -331,21 +331,20 @@ impl App {
         {
             return;
         }
-        let Some((menu, query)) = Menu::parse(&self.editor.text) else {
-            self.picker = None;
-            return;
-        };
-        if !self.picker.as_ref().is_some_and(|p| p.menu == menu) {
-            self.picker = Some(Picker::new(menu, &self.agent.provider));
+        match Menu::parse(&self.editor.text) {
+            Some((menu, query)) => {
+                if !self.picker.as_ref().is_some_and(|p| p.menu == menu) {
+                    self.picker = Some(Picker::new(menu, &self.agent.provider));
+                }
+                // While previewing, "Current" still marks the saved theme.
+                let current = self.theme_before_preview.unwrap_or(self.theme);
+                if let Some(picker) = &mut self.picker {
+                    picker.refresh(query, &self.agent.provider, &self.saved_providers, current);
+                }
+            }
+            None => self.picker = None,
         }
-        if let Some(picker) = &mut self.picker {
-            picker.refresh(
-                query,
-                &self.agent.provider,
-                &self.saved_providers,
-                self.theme,
-            );
-        }
+        self.preview_highlighted_theme();
     }
 
     fn refilter_models(&mut self) {
@@ -360,6 +359,7 @@ impl App {
     }
 
     pub(super) fn open_model_picker(&mut self) {
+        self.restore_theme();
         self.editor.take();
         let service = self.agent.provider.service;
         let cached = self.model_cache.get(&service).cloned();

@@ -49,7 +49,7 @@ fn migrates_numeric_ids_once_and_preserves_history_across_projects() -> Result<(
     let id = id::parse_id(chat.id().unwrap()).unwrap();
     assert_eq!(chat.turns.len(), 2);
     assert_eq!(chat.turns[0].prompt, "first");
-    assert_eq!(chat.turns[0].answer(), "reply");
+    assert_eq!(chat.messages()[1]["content"], "reply");
     assert_eq!(chat.turns[1].prompt, "again");
     assert!(store.list_names()?.ends_with(&format!("{id}  first")));
     let second = other.load(None)?;

@@ -5,7 +5,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style, Stylize},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
@@ -44,7 +44,7 @@ fn accent(app: &App) -> Color {
     }
 }
 
-fn keys(theme: &Theme, items: &[(&'static str, &'static str)]) -> Line<'static> {
+pub(super) fn keys(theme: &Theme, items: &[(&'static str, &'static str)]) -> Line<'static> {
     let mut spans = Vec::new();
     for (key, action) in items {
         if !spans.is_empty() {
@@ -189,7 +189,7 @@ fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn, theme: &Theme) {
     }
     lines.push(Line::default());
     lines.push(Line::from("cat").fg(theme.accent).bold());
-    for part in &turn.parts {
+    for (index, part) in turn.parts.iter().enumerate() {
         match part {
             Part::Tool { label, success } => {
                 let icon = if *success {
@@ -204,6 +204,26 @@ fn transcript(lines: &mut Vec<Line<'static>>, turn: &Turn, theme: &Theme) {
                 ]));
             }
             Part::Text(s) => markdown::render(lines, s, theme),
+            Part::Question(answer) => {
+                lines.push(
+                    Line::from(format!("  {}", display_text(&answer.question))).fg(theme.text),
+                );
+                lines.push(Line::default());
+                lines.push(Line::from("You").bold().fg(theme.success));
+                for choice in &answer.selected {
+                    for (i, text) in choice.lines().enumerate() {
+                        let mark = if i == 0 { "  ✓ " } else { "    " };
+                        lines.push(Line::from(vec![
+                            mark.fg(theme.success),
+                            display_text(text).fg(theme.text),
+                        ]));
+                    }
+                }
+                if index + 1 < turn.parts.len() {
+                    lines.push(Line::default());
+                    lines.push(Line::from("cat").fg(theme.accent).bold());
+                }
+            }
         }
     }
     lines.push(Line::default());
@@ -523,6 +543,78 @@ fn key_dialog(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     f.set_cursor_position((cursor_x.min(inner.right().saturating_sub(1)), inner.y + 1));
 }
 
+fn theme_chips(theme: &Theme) -> Vec<Span<'static>> {
+    let colors = [
+        theme.accent,
+        theme.success,
+        theme.danger,
+        theme.code,
+        theme.keyword,
+    ];
+    let mut spans = Vec::with_capacity(colors.len() * 2 - 1);
+    for (index, color) in colors.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled("  ", Style::default().bg(color)));
+    }
+    spans
+}
+
+fn theme_preview(theme: &Theme) -> Vec<Line<'static>> {
+    let bold = |color: Color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let bar = [
+        theme.accent,
+        theme.success,
+        theme.danger,
+        theme.code,
+        theme.keyword,
+    ]
+    .into_iter()
+    .map(|color| Span::styled("    ", Style::default().bg(color)))
+    .collect::<Vec<_>>();
+    vec![
+        Line::from(vec![
+            Span::styled(" You", bold(theme.success)),
+            Span::styled("  cat", bold(theme.accent)),
+            Span::styled("  muted", Style::default().fg(theme.muted)),
+            Span::styled("  dim", Style::default().fg(theme.dim)),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                " Build ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                " Plan ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.success)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  text", Style::default().fg(theme.text)),
+        ]),
+        Line::from(vec![
+            Span::styled(" ✓ ok", Style::default().fg(theme.success)),
+            Span::styled("  × error", Style::default().fg(theme.danger)),
+            Span::styled("  +add", Style::default().fg(theme.success)),
+            Span::styled("  -del", Style::default().fg(theme.danger)),
+        ]),
+        Line::from(vec![
+            Span::styled(" fn", Style::default().fg(theme.keyword)),
+            Span::styled(" main()", Style::default().fg(theme.code)),
+            Span::styled(" 42", Style::default().fg(theme.accent)),
+            Span::styled(" \"ok\"", Style::default().fg(theme.success)),
+            Span::styled(" //", Style::default().fg(theme.dim)),
+        ]),
+        Line::from(bar),
+    ]
+}
+
 fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let Some(picker) = &app.picker else { return };
     if app.job.is_some() || app.key_input.is_some() {
@@ -531,8 +623,11 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let theme = app.theme;
     let max_height = prompt_y.saturating_sub(area.y).saturating_sub(1);
     let modal = picker.menu == Menu::Models;
+    let themes = picker.menu == Menu::Themes;
     let width = if modal {
         area.width
+    } else if themes {
+        area.width.min(76)
     } else {
         area.width.min(72)
     };
@@ -542,7 +637,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let desired = picker.items.len() + usize::from(modal) + usize::from(failed) + 2;
     let minimum = 3 + search_rows + u16::from(failed);
     let centered = max_height < minimum;
-    let ceiling = if centered { area.height } else { max_height }.min(12);
+    let ceiling = if centered { area.height } else { max_height }.min(if themes { 14 } else { 12 });
     let height = desired.clamp(minimum as usize, ceiling as usize) as u16;
     let y = if centered {
         area.y + (area.height - height) / 2
@@ -553,7 +648,7 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     let title = match picker.menu {
         Menu::Commands => " Commands ".to_owned(),
         Menu::Providers => " Providers ".to_owned(),
-        Menu::Themes => " Themes ".to_owned(),
+        Menu::Themes => " Themes · ↑↓ preview ".to_owned(),
         Menu::Models => {
             let mut title = format!(" Models · {}", picker.matches);
             if !app.agent.provider.ready() {
@@ -590,6 +685,13 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
     );
     let list_height = inner.height.saturating_sub(search_rows + u16::from(failed)) as usize;
     let avail = inner.width as usize;
+    let preview_theme = picker
+        .items
+        .get(picker.selected)
+        .filter(|_| themes)
+        .and_then(|item| Theme::parse(&item.label).ok());
+    let side_preview = preview_theme.is_some() && inner.width >= 60;
+    let list_width = if side_preview { 31 } else { avail };
     if modal {
         let line = if picker.invalid_query {
             Line::from(" Enter one valid model ID").fg(theme.danger)
@@ -637,7 +739,18 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
                     Style::default().fg(theme.text)
                 },
             )];
-            if !detail.is_empty()
+            if themes {
+                if let Ok(option) = Theme::parse(&item.label) {
+                    let chips = theme_chips(&option);
+                    let chip_width = 14;
+                    if used + 1 + chip_width <= list_width {
+                        spans.push(Span::raw(" ".repeat(list_width - used - chip_width)));
+                        spans.extend(chips);
+                    } else if used < list_width {
+                        spans.push(Span::raw(" ".repeat(list_width - used)));
+                    }
+                }
+            } else if !detail.is_empty()
                 && used + 2 < avail
                 && (modal || used + detail.width() + 2 <= avail)
             {
@@ -656,10 +769,53 @@ fn picker_popup(f: &mut Frame, area: Rect, prompt_y: u16, app: &App) {
             } else {
                 Style::default()
             };
+            let mut line_rect = row(inner, search_rows + offset as u16);
+            line_rect.width = line_rect.width.min(list_width as u16);
+            f.render_widget(Line::from(spans).style(style), line_rect);
+        }
+    }
+    if side_preview && list_height > 0 {
+        let Some(highlighted) = preview_theme else {
+            return;
+        };
+        let divider_x = inner.x + 32;
+        for offset in 0..inner.height {
             f.render_widget(
-                Line::from(spans).style(style),
-                row(inner, search_rows + offset as u16),
+                Line::from("│").fg(theme.border),
+                Rect::new(divider_x, inner.y + offset, 1, 1),
             );
+        }
+        let card = Rect::new(
+            inner.x + 34,
+            inner.y,
+            inner.width.saturating_sub(34),
+            inner.height,
+        );
+        let saved = app.theme_before_preview.unwrap_or(theme);
+        let mut header = vec![Span::styled(
+            "Preview",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if highlighted == saved {
+            header.push(Span::styled(
+                "  Current",
+                Style::default().fg(theme.success),
+            ));
+        } else {
+            header.push(Span::styled(
+                "  Enter to apply",
+                Style::default().fg(theme.muted),
+            ));
+        }
+        f.render_widget(Line::from(header), row(card, 0));
+        for (index, line) in theme_preview(&theme).into_iter().enumerate() {
+            let line_y = (index + 1) as u16;
+            if line_y >= card.height {
+                break;
+            }
+            f.render_widget(line, row(card, line_y));
         }
     }
     if failed {
@@ -724,7 +880,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
     let screen = f.area();
     f.render_widget(Block::default().fg(theme.text).bg(theme.bg), screen);
     if screen.width < 32 || screen.height < 10 {
-        app.review_visible = false;
+        app.hide_decisions();
         f.render_widget(
             Paragraph::new("cat · Enlarge terminal to 32 × 10").wrap(Wrap { trim: true }),
             screen,
@@ -743,8 +899,16 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         toast(f, main, app);
         return;
     }
-    let home = app.session.turns.is_empty() && app.job.is_none() && app.interrupted.is_none();
+    let home = app.session.turns.is_empty()
+        && app.job.is_none()
+        && app.interrupted.is_none()
+        && app.question.is_none();
     let area = centered(main, if home { 76 } else { 104 });
+    let color = accent(app);
+    let question_top = app
+        .question
+        .as_mut()
+        .map(|dialog| dialog.draw(f, area, &theme, color));
     let input = app.editor.rows((area.width - 5) as usize);
     let note = (home && !app.agent.provider.ready()).then(|| {
         format!(
@@ -776,7 +940,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         location(f, pad_x(row(main, main.height - 1), 2), app, true);
         start + top
     } else {
-        let y = area.bottom() - height - 1 - note_height;
+        let y = question_top.unwrap_or(area.bottom() - height - 1 - note_height);
+        if y < area.y + 2 {
+            return;
+        }
         let body = Rect::new(
             area.x + 2,
             area.y + 2,
@@ -807,6 +974,9 @@ pub(super) fn draw(f: &mut Frame, app: &mut App) {
         );
         y
     };
+    if question_top.is_some() {
+        return;
+    }
     let prompt = Rect { y, height, ..area };
     composer(f, prompt, app, input);
     let hints = if app.job.is_some() {

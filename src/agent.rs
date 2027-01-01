@@ -17,6 +17,7 @@ use crate::{
     extensions::{Event, Extensions},
     mcp::Mcp,
     provider::{Function, Provider},
+    question::{self, Answer, Prompt},
     session::{Part, Session, Turn},
     tasks::{Log, Tasks},
     tools::{self, Review},
@@ -57,6 +58,8 @@ pub enum Update {
     Notice(String),
     Text(String),
     Working(String),
+    Question(Prompt),
+    Answered(Vec<Answer>),
     Review(Review),
     Tool { success: bool, detail: String },
     Finished(Result<()>),
@@ -64,6 +67,7 @@ pub enum Update {
 
 #[derive(Clone)]
 pub struct Agent {
+    pub interactive: bool,
     pub provider: Provider,
     pub workspace: Workspace,
     pub mode: Mode,
@@ -113,6 +117,10 @@ impl Job {
         };
         match &update {
             Update::Text(s) => self.turn.push_text(s),
+            Update::Answered(answers) => self
+                .turn
+                .parts
+                .extend(answers.iter().cloned().map(Part::Question)),
             Update::Working(label) => self.working = Some(label.clone()),
             Update::Tool { success, detail } => {
                 let mut label = self.working.take().unwrap_or_else(|| "Tool".into());
@@ -224,6 +232,9 @@ impl Agent {
         tx: &mpsc::Sender<Update>,
     ) -> Result<String> {
         let mut system = self.system_prompt()?;
+        if self.interactive {
+            system.push_str("\nWhen a decision needs the user's input, call ask_user instead of listing choices in chat. Group related questions. Use multiple for independent selections. Do not ask for information you can find yourself. An answer never authorizes a tool action.");
+        }
         if let Some(name) = &profile {
             let role = &self.extensions.profile(name)?.prompt;
             system.push_str(&format!(
@@ -243,6 +254,9 @@ impl Agent {
             profile.is_none().then_some(&self.extensions),
             self.tasks.is_some(),
         );
+        if self.interactive {
+            tools.push(question::schema());
+        }
         let mut ctx = ContextTools {
             profile,
             ..Default::default()
@@ -323,6 +337,20 @@ impl Agent {
                 if tx.is_closed() {
                     bail!("Request cancelled");
                 }
+                // Questions are a conversation with the foreground user, not a
+                // workspace command. Keep their answers out of tool hooks.
+                if call.function.name == "ask_user" {
+                    let content = match self.ask(&call.function.arguments, tx).await {
+                        Ok(answers) => {
+                            let result = json!({"answers":answers}).to_string();
+                            tx.send(Update::Answered(answers)).await?;
+                            result
+                        }
+                        Err(e) => format!("Error: {e:#}"),
+                    };
+                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":content}));
+                    continue;
+                }
                 let result = self.invoke(&call.function, ctx, tx).await;
                 let success = result.is_ok();
                 let content = match result {
@@ -343,6 +371,18 @@ impl Agent {
             }
         }
         bail!("Tool limit reached")
+    }
+
+    async fn ask(&self, arguments: &str, tx: &mpsc::Sender<Update>) -> Result<Vec<Answer>> {
+        ensure!(
+            self.interactive,
+            "ask_user is unavailable here. Return the question as text."
+        );
+        let questions = question::parse(arguments)?;
+        let (reply, response) = tokio::sync::oneshot::channel();
+        tx.send(Update::Question(Prompt { questions, reply }))
+            .await?;
+        response.await.context("Question cancelled. Do not retry.")
     }
 
     async fn invoke(
@@ -425,6 +465,7 @@ impl Agent {
             // Share the project and provider, but start with empty history
             // and a fresh record of which files this child has read.
             let mut child = Agent {
+                interactive: false,
                 mode: if profile.writable {
                     Mode::Build
                 } else {

@@ -10,6 +10,7 @@ mod agent;
 mod extensions;
 mod mcp;
 mod provider;
+mod question;
 mod session;
 mod shell;
 mod tasks;
@@ -193,6 +194,7 @@ async fn start(args: Args) -> Result<()> {
         Session::default()
     };
     let mut agent = Agent {
+        interactive: args.command.is_none(),
         workspace,
         provider: Provider::new(args.provider, args.model)?,
         mode: args.agent.unwrap_or_default(),
@@ -273,6 +275,8 @@ async fn run(
                 line_open = !text.ends_with('\n');
             }
             Update::Notice(message) => eprintln!("· {}", display_text(&message)),
+            Update::Question(_) => bail!("Questions require the interactive terminal"),
+            Update::Answered(_) => (),
             Update::Working(label) => {
                 if line_open {
                     writeln!(output)?;

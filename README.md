@@ -64,7 +64,7 @@ The client uses `/chat/completions` for chat and `/models` for discovery. OpenRo
 
 ## Work in the terminal
 
-**Build** starts by default. It can read files, search paths and text, propose exact replacements, create files and request commands. Each edit or write shows a diff. Each command shows the script. Press **y** to allow one action, **n** or **Enter** to decline, or **Esc** to stop the turn.
+**Build** starts by default. It can read files, search paths and text, propose exact replacements, create files, request commands, search the web and use a browser. Each edit or write shows a diff. Each command shows the script. Press **y** to allow one action, **n** or **Enter** to decline, or **Esc** to stop the turn.
 
 **Plan** can only read and search. Press **Tab** to switch modes between turns. The project starts at the directory you open. The app includes its root `AGENTS.md` in the model context when present.
 
@@ -91,6 +91,32 @@ Typing `/` opens a command picker. It filters as you type; **↑**/**↓** selec
 | `/help` · `/quit` | Show controls · exit |
 
 `/theme` opens a picker of built-in themes; `/theme NAME` sets one directly, for example `/theme nord`. Each theme row shows its palette swatches, and highlighting a theme with ↑/↓ previews it live alongside a sample card without saving; Enter applies and saves it, and Esc restores the previous theme. Choose `--theme NAME` at launch or set `CAT_THEME` to override the saved theme. Built-in themes are `opencode` (default), `tokyo-night`, `catppuccin`, `gruvbox`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `monokai`, `github-dark`, `solarized-light`, and `github-light`. The selected theme is saved in `settings.json` in the app data directory.
+
+## Web search
+
+In Build, try “Search the web for the official Rust Vec documentation and cite the page that explains capacity.”
+
+The `web_search` tool sends a query to [Exa](https://exa.ai/docs/get-started/exa-mcp) after you review it. It requests five results by default. The model can specify `numResults` from 1 to 10 and an optional `objective` to prioritize particular sources. The review shows all three fields. Keep secrets and private project details out of searches.
+
+Search works without a browser, search API key or configuration file. Exa limits keyless usage. The model receives links and excerpts and can ask to open a result with `browser` separately. Configured tool hooks can see search arguments and results.
+
+## Browser
+
+In Build, ask cat to use the `browser` tool in your prompt. For example, with a local app running, try “Open http://localhost:3000, search for cats and tell me which results appear.”
+
+Review each action before pressing **y**. Cat starts a headless browser on the first approved `open` and uses a temporary profile for that turn. It keeps the page and cookies between calls, then closes the browser when the turn ends. It has no access to your usual browser session.
+
+| Action | What the model can do |
+| --- | --- |
+| `open` | Load an HTTP or HTTPS URL, including a local development server. |
+| `snapshot` | Read the current title, URL, rendered text and numbered controls. Request the next page of long results with `page`. |
+| `click` | Activate a numbered link or control. |
+| `fill` | Replace the contents of a text field. |
+| `press` | Focus a control and press Enter, Tab, Escape, ArrowUp or ArrowDown. |
+
+Every action returns a fresh text snapshot of the main frame. Pages can run scripts, redirect, make network requests and submit forms. The provider receives the results and configured tool hooks can see the arguments and results. Avoid entering secrets or opening sensitive pages.
+
+Cat looks for Chrome, Edge or Chromium in standard Windows and macOS installation directories or on the Linux `PATH`. To choose a different installation, set `CAT_BROWSER` to the absolute path of a trusted browser executable before starting cat. No driver or MCP server is required.
 
 ## Saved sessions
 
@@ -210,7 +236,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The tests use temporary projects, Ratatui's test backend, and a loopback HTTP server. They need no provider account.
+The tests use temporary projects, Ratatui's test backend, and a loopback HTTP server. They need no provider account. To also exercise a locally installed browser against a test page, run `cargo test --locked browse_local_app -- --ignored`.
+
+Run `cargo test --locked live_web_search -- --ignored` to send a sample Rust documentation query to Exa and check the returned links.
 
 ## CI and releases
 

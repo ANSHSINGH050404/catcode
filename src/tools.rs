@@ -1,6 +1,7 @@
 //! Built-in tools and the approval dialog shared with MCP. [schemas] describes
 //! the available calls to the model. [execute] parses and checks incoming
 //! arguments before accessing the workspace, shell or background tasks.
+//! The agent dispatches stateful browser and MCP calls on its turn context.
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -9,10 +10,12 @@ use tokio::sync::{mpsc::Sender, oneshot};
 
 use crate::{
     agent::{Mode, Update},
+    browser,
     extensions::Extensions,
     provider::Function,
     shell,
     tasks::Tasks,
+    web_search,
     workspace::Workspace,
 };
 
@@ -58,6 +61,9 @@ pub fn schemas(mode: Mode, extensions: Option<&Extensions>, background: bool) ->
                 json!({"filePath":string,"content":string}), &["filePath","content"]),
             function("shell", &format!("Run a noninteractive {} command in the project with explicit user approval.", shell::SHELL),
                 command, &["command"]),
+            function("web_search", "Search the public web with Exa for current information, sources and documentation. Returns links and excerpts. Cite the sources used. Open a result with browser for more detail. Never include secrets or private project data.",
+                web_search::properties(), &["query"]),
+            browser::schema(),
         ]);
         if let Some(config) = extensions {
             let mut params =
@@ -130,6 +136,7 @@ enum Tool {
         #[serde(default)]
         background: bool,
     },
+    WebSearch(web_search::Search),
     TaskList {},
     TaskOutput {
         id: u64,
@@ -184,6 +191,7 @@ pub async fn execute(
             background: true, ..
         } => (format!("Start background {} command", shell::SHELL), true),
         Tool::Shell { .. } => (format!("Run {} command", shell::SHELL), true),
+        Tool::WebSearch(_) => ("Search the web with Exa".into(), true),
         Tool::TaskList {} => ("List background tasks".into(), true),
         Tool::TaskOutput { id, .. } => (format!("Inspect task #{id}"), true),
         Tool::TaskCancel { id } => (format!("Cancel task #{id}"), true),
@@ -218,6 +226,7 @@ pub async fn execute(
                 Some(&pattern),
             );
         }
+        Tool::WebSearch(search) => return search.run(tx, &label).await,
         Tool::TaskList {} => return Ok(tasks.context("Background tasks unavailable")?.list()),
         Tool::TaskOutput { id, wait_seconds } => {
             return tasks
@@ -288,6 +297,10 @@ mod tests {
         assert_eq!(schemas(Mode::Plan, None, false).len(), 3);
         for function in [
             write(),
+            Function {
+                name: "web_search".into(),
+                arguments: r#"{"query":"Rust documentation"}"#.into(),
+            },
             Function {
                 name: "shell".into(),
                 arguments: r#"{"command":"echo hello"}"#.into(),

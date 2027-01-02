@@ -31,6 +31,19 @@ pub enum Transport {
 }
 
 impl Transport {
+    pub(super) fn http(url: &str, token: Option<String>) -> Result<Self> {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .build()?;
+        Ok(Self::Http(Http {
+            client,
+            url: url.to_owned(),
+            token,
+            session: None,
+            version: None,
+        }))
+    }
+
     pub fn open(root: &Path, server: &Server) -> Result<Self> {
         if let Some(url) = &server.url {
             let token = server
@@ -41,16 +54,7 @@ impl Transport {
                         .with_context(|| format!("Missing MCP token variable {name}"))
                 })
                 .transpose()?;
-            let client = Client::builder()
-                .redirect(redirect::Policy::none())
-                .build()?;
-            return Ok(Self::Http(Http {
-                client,
-                url: url.clone(),
-                token,
-                session: None,
-                version: None,
-            }));
+            return Self::http(url, token);
         }
         let mut command = Command::new(server.command.as_ref().context("Missing MCP command")?);
         shell::prepare(&mut command, root);

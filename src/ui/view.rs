@@ -413,10 +413,13 @@ fn overlay(f: &mut Frame, rect: Rect, app: &mut App) {
             ),
             Line::default(),
             Line::from(
-                "Plan only reads project files. Build asks before each change or command. Approved commands run with your account's access.",
+                "Plan only reads project files. Build asks before each change, command, web search or browser action. Approved commands run with your account's access.",
             ),
             Line::default(),
             Line::from("Build tools").fg(theme.success).bold(),
+            Line::from(
+                "Ask cat to search the web with Exa, open a URL or test a form in a temporary browser.",
+            ),
             keys(
                 &theme,
                 &[("/agents", "profiles"), ("/agent NAME PROMPT", "delegate")],

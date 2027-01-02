@@ -7,6 +7,7 @@
 //! for streaming, approval prompts and the [session] transcript.
 
 mod agent;
+mod browser;
 mod extensions;
 mod mcp;
 mod provider;
@@ -20,6 +21,7 @@ mod theme;
 mod tools;
 mod ui;
 mod update;
+mod web_search;
 mod workspace;
 
 use std::{
@@ -71,7 +73,7 @@ struct Args {
     #[arg(long, global = true, value_name = "NAME")]
     theme: Option<String>,
 
-    /// Build asks before edits and commands. Plan only reads.
+    /// Build asks before edits, commands, web searches and browser actions. Plan only reads.
     #[arg(long, global = true, value_enum)]
     agent: Option<Mode>,
 

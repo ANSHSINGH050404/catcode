@@ -114,7 +114,9 @@ async fn writable_subagent_needs_review_and_cannot_delegate() -> Result<()> {
         "approved"
     );
     let req: Vec<_> = requests.try_iter().map(|(_, body)| body).collect();
-    assert_eq!(req[0]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(req[0]["tools"].as_array().unwrap().len(), 8);
+    assert!(req[0]["tools"].to_string().contains("web_search"));
+    assert!(req[0]["tools"].to_string().contains("browser"));
     assert!(req[1].to_string().contains("cannot delegate"));
     Ok(())
 }
@@ -163,6 +165,11 @@ async fn plan_blocks_forged_extension_calls_and_never_launches_configured_comman
         call("subagent", json!({"agent":"build","prompt":"do it"})),
         call("mcp__docs__find", json!({})),
         call("shell", json!({"command":"echo denied","background":true})),
+        call("web_search", json!({"query":"Rust documentation"})),
+        call(
+            "browser",
+            json!({"action":"open","url":"https://example.com"}),
+        ),
         answer("done"),
     ]);
     let mut agent = setup(
@@ -191,6 +198,87 @@ async fn plan_blocks_forged_extension_calls_and_never_launches_configured_comman
             1 + index
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn build_exposes_browser_and_returns_declines_to_the_provider() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (base, requests) = test_server::serve(vec![
+        call(
+            "browser",
+            json!({"action":"open","url":"https://example.com"}),
+        ),
+        answer("stopped"),
+    ]);
+    let agent = setup(dir.path(), &base, json!({}))?;
+    let (turn, reviews) = finish(
+        agent.start(&Session::default(), "check the site".into(), vec![]),
+        false,
+    )
+    .await?;
+    assert_eq!(reviews, ["Open web page"]);
+    let first = requests.try_recv()?.1;
+    let schema = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "browser")
+        .context("Missing browser schema")?;
+    assert_eq!(
+        schema["function"]["parameters"]["required"],
+        json!(["action"])
+    );
+    assert!(
+        requests.try_recv()?.1["messages"]
+            .to_string()
+            .contains("User declined")
+    );
+    assert!(!serde_json::to_string(&turn)?.contains("example.com"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_search_requires_review_and_keeps_queries_out_of_tool_summaries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (base, requests) = test_server::serve(vec![
+        call(
+            "web_search",
+            json!({"query":"Vec capacity", "numResults":3, "objective":"Prefer Rust docs"}),
+        ),
+        answer("stopped"),
+    ]);
+    let agent = setup(dir.path(), &base, json!({}))?;
+    let mut job = agent.start(&Session::default(), "search".into(), vec![]);
+    assert!(matches!(job.next().await, Update::Working(_)));
+    let Update::Review(review) = job.next().await else {
+        panic!("Missing web search approval");
+    };
+    for field in [
+        "https://mcp.exa.ai/mcp",
+        "Vec capacity",
+        "Prefer Rust docs",
+        "\"numResults\": 3",
+    ] {
+        assert!(review.preview.contains(field), "{}", review.preview);
+    }
+    review.answer.send(false).unwrap();
+    let (turn, reviews) = finish(job, false).await?;
+    assert!(reviews.is_empty());
+    assert!(!serde_json::to_string(&turn)?.contains("Vec capacity"));
+    let first = requests.try_recv()?.1;
+    let tool = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "web_search")
+        .context("Missing search schema")?;
+    assert_eq!(tool["function"]["parameters"]["required"], json!(["query"]));
+    assert!(
+        requests.try_recv()?.1["messages"]
+            .to_string()
+            .contains("User declined")
+    );
     Ok(())
 }
 

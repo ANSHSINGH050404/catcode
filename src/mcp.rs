@@ -263,7 +263,28 @@ impl Mcp {
             .clients
             .get_mut(server)
             .context("MCP server unavailable")?;
-        let result = client
+        client.call(tool, args).await
+    }
+
+    pub async fn close(&mut self) {
+        futures_util::future::join_all(self.clients.values_mut().map(|client| client.wire.close()))
+            .await;
+    }
+}
+
+/// Call a known tool on a stateless endpoint without loading a server catalog
+/// or attaching credentials from the user's configured MCP servers.
+pub async fn stateless_call(url: &str, tool: &str, args: &Value) -> Result<String> {
+    let mut client = Client {
+        wire: Transport::http(url, None)?,
+        id: 0,
+    };
+    client.call(tool, args).await
+}
+
+impl Client {
+    async fn call(&mut self, tool: &str, args: &Value) -> Result<String> {
+        let result = self
             .request("tools/call", json!({"name":tool,"arguments":args}))
             .await?;
         let mut parts = vec![];
@@ -288,10 +309,5 @@ impl Mcp {
         let output = limited(parts.join("\n"));
         ensure!(result["isError"] != true, "MCP tool failed: {output}");
         Ok(output)
-    }
-
-    pub async fn close(&mut self) {
-        futures_util::future::join_all(self.clients.values_mut().map(|client| client.wire.close()))
-            .await;
     }
 }
